@@ -22,7 +22,7 @@ import signal
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import fields
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -47,6 +47,21 @@ class Policy(Protocol):
     """What `run_policy` needs of a model: SB3's `predict`."""
 
     def predict(self, observation: np.ndarray, deterministic: bool = False) -> tuple[np.ndarray, Any]: ...
+
+
+@dataclass(frozen=True)
+class PolicyStep:
+    """One step of `run_policy`, as `on_step` gets it: what the policy chose, sent, and got back."""
+
+    step: int  # counted from 0 over all goals
+    goal_index: int
+    goal: np.ndarray  # m, base frame
+    action: np.ndarray  # the policy's output, in [-1, 1] per arm joint
+    requested: dict[str, float]  # what was sent to the follower (`io.act(action)`), rad, gripper included
+    sent: dict[str, float]  # what the follower passed on: `send_action`'s return (SafeFollower's, after its checks)
+    measured: dict[str, Any]  # the follower's observation after the step
+    obs: np.ndarray  # what the policy sees of it (`io.observe`): 19 values
+    distance: float  # tip to goal after the step, m
 
 
 def model_path(run: Path, best: bool = False) -> Path:
@@ -146,6 +161,7 @@ def run_policy(
     *,
     on_goal: Callable[[int, np.ndarray], None] | None = None,
     on_result: Callable[[int, np.ndarray, float], None] | None = None,
+    on_step: Callable[[PolicyStep], None] | None = None,
 ) -> list[float]:
     """Connect `follower`, move the gripper tip to each goal in turn with `model`, then disconnect it.
 
@@ -159,18 +175,23 @@ def run_policy(
     realtime: pace the loop at `control_hz`, as so101-core's `run_teleop_loop` does. False runs as fast as the
         follower allows (the sim without a viewer).
     on_goal(i, goal): called before goal i, e.g. to move the sim's goal marker. on_result(i, goal, distance): after it.
+    on_step(PolicyStep): after every step, e.g. to plot what the policy asked for against what the arm did.
 
     Ctrl+C ends the loop as running out of goals does: a `SafeFollower` moves to its rest pose before disconnecting
     (Ctrl+C again skips that). Errors are raised after disconnecting.
     """
     with _one_interrupt_per_ctrl_c():
-        return _run_policy(follower, model, io, goals, control_hz, seconds_per_goal, realtime, on_goal, on_result)
+        hooks = (on_goal, on_result, on_step)
+        return _run_policy(follower, model, io, goals, control_hz, seconds_per_goal, realtime, *hooks)
 
 
-def _run_policy(follower, model, io, goals, control_hz, seconds_per_goal, realtime, on_goal, on_result) -> list[float]:
+def _run_policy(
+    follower, model, io, goals, control_hz, seconds_per_goal, realtime, on_goal, on_result, on_step
+) -> list[float]:
     steps = max(1, round(seconds_per_goal * control_hz))
     period = 1.0 / control_hz
     distances: list[float] = []
+    count = 0  # steps over all goals
     try:
         follower.connect()
         io.reset(follower.get_observation())
@@ -182,8 +203,14 @@ def _run_policy(follower, model, io, goals, control_hz, seconds_per_goal, realti
             for _ in range(steps):
                 start = time.perf_counter()
                 action, _ = model.predict(obs, deterministic=True)
-                follower.send_action(io.act(action))
-                obs = io.observe(follower.get_observation(), goal)
+                requested = io.act(action)
+                sent = follower.send_action(requested)
+                measured = follower.get_observation()
+                obs = io.observe(measured, goal)
+                if on_step is not None:
+                    distance = float(np.linalg.norm(goal - io.ee))
+                    on_step(PolicyStep(count, i, goal, np.asarray(action), requested, sent, measured, obs, distance))
+                count += 1
                 if realtime:
                     time.sleep(max(period - (time.perf_counter() - start), 0.0))
             distance = float(np.linalg.norm(goal - io.ee))

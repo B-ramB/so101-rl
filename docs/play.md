@@ -7,6 +7,7 @@ the real arm (#6). The goals come one after another without a reset, as on the r
 uv run so101-rl-play runs/<name>                        # best model, 10 random goals, MuJoCo viewer
 uv run so101-rl-play runs/<name> --episodes 0           # new goals until Ctrl+C
 uv run so101-rl-play runs/<name> --no-viewer -n 100     # no viewer, as fast as possible: just the distances
+uv run so101-rl-play runs/<name> --rerun                # also plot every joint and the policy in Rerun
 ```
 
 ```
@@ -32,6 +33,8 @@ Moving the arm to its rest pose (Ctrl+C to skip)...
 | `--seconds` | the run's `episode_s` (4 s) | time per goal |
 | `--seed` | none | seed for the goals: the same seed gives the same goals. Without it they differ every time |
 | `--no-viewer` | off | no MuJoCo viewer and no real-time pacing: the sim runs as fast as it can |
+| `--rerun` | off | open Rerun and plot each step live, in real time (see [Watching in Rerun](#watching-in-rerun)) |
+| `--save FILE.rrd` | none | write the same Rerun recording to a file; works with `--no-viewer` |
 
 ## What runs
 
@@ -51,6 +54,41 @@ so this also tests the policy away from those starts. The 2026-12-04 SAC run (30
 **Ctrl+C** stops after the current step, and the arm still moves to its rest pose. A second Ctrl+C skips the rest
 move. `uv run` delivers one Ctrl+C twice (once from the terminal and once forwarded by uv), so a second SIGINT within
 0.5 s counts as the same press. On the real arm, skipping the rest move turns the torque off wherever the arm stopped.
+
+## Watching in Rerun
+
+`--rerun` opens Rerun next to the MuJoCo viewer; `--save run.rrd` writes the same recording to a file, also without a
+viewer (`uv run rerun run.rrd` opens it later). Both use so101-core's Rerun visualizer, the one `so101-teleop` uses,
+so the arm and the joint plots look the same as there:
+
+- **The arm**: the follower model, at the measured joints.
+- **Per joint, tabs Position / Velocity / Effort**: `policy` (what the policy asked SafeFollower for: `io.act`'s
+  output), `sent` (what SafeFollower sent on to the arm) and `measured`; their velocities; and the sim's own
+  `reported` velocity and effort. How to read them:
+  [so101-core visualization.md](https://github.com/B-ramB/so101-core/blob/main/docs/visualization.md#joint-plots-what-goes-in-and-what-comes-out).
+
+`so101-rl-play` adds what only the policy knows (`so101_rl/viz/play.py`):
+
+| Where | Entity | |
+|---|---|---|
+| 3D view | `task/goal` | the goal: a sphere of the success radius (2 cm) |
+| | `task/tip`, `task/trail` | the gripper tip as the policy sees it (FK of the measured joints), green within the success radius, and its path to this goal |
+| Policy tab | `task/distance` | tip to goal, m |
+| | `policy/action/<joint>` | the policy's output in [-1, 1], before `ReachIO` scales it by `action_scale` into a target change |
+| | `task/log` | each goal and its final distance |
+
+Time is the sim's clock, so a `--no-viewer` recording has the same timeline as a live one. A control step is 34 ms
+(17 physics steps of 2 ms at 30 Hz), not 1/30 s.
+
+What to look for:
+
+- **`policy/action` near ±1**: the policy asks for the largest change `ReachIO` allows. A trained policy saturates on
+  the way to a goal and settles near 0 at it; an untrained one jumps around the whole time.
+- **`policy` vs `sent`**: where SafeFollower changed the policy's target: a joint limit, the 0.17 rad `max_step`, or
+  the workspace hold. With the run's `action_scale` (0.05 rad) `max_step` never cuts.
+- **`sent` vs `measured`** and the **effort** at ±2.94 N·m: the sim's servos are stiff and saturate, so the joints
+  overshoot within a step when the target jumps. Under a jumpy policy the reported velocity can point the other way
+  from the measured (average) one: that is the arm ringing, not a logging error.
 
 ## From Python
 
@@ -79,4 +117,7 @@ distances = run_policy(robot, model, io, goals, settings["control_hz"], settings
 (`model.predict(obs, deterministic=True)` → `follower.send_action(io.act(action))`), paces the loop in real time
 unless `realtime=False`, and disconnects at the end, after Ctrl+C, or after an error (which it then raises). It returns
 the final tip-to-goal distance (m) of each finished goal. `on_goal(i, goal)` and `on_result(i, goal, distance)` are
-called around each goal: the command uses them to move the marker and to print.
+called around each goal: the command uses them to move the marker and to print. `on_step(step)` is called after each
+step with a `PolicyStep`: the policy's `action`, the `requested` targets (`io.act`'s output), what SafeFollower `sent`,
+the `measured` observation, the policy's `obs` vector and the tip-to-goal `distance`. The command passes it to the
+Rerun visualizer.

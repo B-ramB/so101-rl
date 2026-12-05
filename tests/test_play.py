@@ -5,6 +5,7 @@ the package defaults. `test_a_trained_policy_reaches_its_goals` plays a finished
 so skipped without one, e.g. in CI).
 """
 
+import collections
 import json
 import os
 import signal
@@ -15,6 +16,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import rerun as rr
+from so101.conventions import JOINTS
 from so101.paths import FOLLOWER_URDF
 from so101.safety import SafeFollower, SafetyLimits, Workspace
 from so101.sim.follower import MujocoFollower
@@ -22,8 +25,9 @@ from stable_baselines3 import SAC
 
 from so101_rl import policy
 from so101_rl.cli import play as cli
-from so101_rl.envs.reach import REACH_GOAL_REGION, SCENE, ReachEnv
+from so101_rl.envs.reach import EE, REACH_GOAL_REGION, SCENE, ReachEnv
 from so101_rl.policy import (
+    PolicyStep,
     limit_differences,
     load_run,
     make_reach_io,
@@ -87,6 +91,18 @@ def untrained_run(folder: Path, trained_limits: SafetyLimits) -> Path:
     config = REACH_CONFIG | {"name": folder.name, "algo": "sac", "safety_limits": limits_to_dict(trained_limits)}
     (folder / "config.json").write_text(json.dumps(config))
     return folder
+
+
+def scalars(path) -> dict[str, list[tuple[float, float]]]:
+    """{entity: [(time in s, value), ...]} of the scalar series in an .rrd file, in time order."""
+    found = collections.defaultdict(list)
+    for chunk in rr.chunk.RrdReader(path).stream().to_chunks():
+        batch = chunk.to_record_batch()
+        if "Scalars:scalars" in batch.schema.names and "time" in batch.schema.names:
+            nanoseconds = batch.column("time").cast("int64").to_pylist()
+            values = [v[0] for v in batch.column("Scalars:scalars").to_pylist()]
+            found[chunk.entity_path] += [(ns / 1e9, v) for ns, v in zip(nanoseconds, values, strict=True)]
+    return {entity: sorted(points) for entity, points in found.items()}
 
 
 def finished_reach_run() -> Path | None:
@@ -212,6 +228,24 @@ def test_safefollower_never_clips_a_random_policy(urdf, limits):
     assert len(distances) == 4
     assert robot.checked == policy.calls == 4 * 60
     assert not robot.is_connected
+
+
+@pytest.mark.sim
+def test_on_step_sees_every_step(urdf, limits):
+    """What the policy chose, what it sent to SafeFollower, what SafeFollower sent on, and what the arm measured."""
+    robot = reach_robot(limits)
+    io = make_reach_io(reach_settings(REACH_CONFIG), limits)
+    steps: list[PolicyStep] = []
+    run_policy(robot, RandomPolicy(), io, random_goals(io, seed=0, n=2), 30, 0.5, False, on_step=steps.append)
+
+    assert [s.step for s in steps] == list(range(30))  # 2 goals x 15 steps, counted over both
+    assert [s.goal_index for s in steps] == [0] * 15 + [1] * 15
+    for s in steps:
+        assert s.action.shape == (len(ARM_JOINTS),) and np.all(np.abs(s.action) <= 1)
+        assert s.requested.keys() == {f"{joint}.pos" for joint in JOINTS}  # ReachIO commands every joint
+        assert s.sent == pytest.approx(s.requested)  # SafeFollower had nothing to change
+        assert s.distance == pytest.approx(np.linalg.norm(s.goal - s.obs[EE]), abs=1e-6)
+        np.testing.assert_allclose(s.obs[:5], [s.measured[f"{joint}.pos"] for joint in ARM_JOINTS], atol=1e-6)
 
 
 @pytest.mark.sim
@@ -343,6 +377,68 @@ def test_cli_plays_a_run_without_the_viewer(urdf, tmp_path, monkeypatch, capsys)
     assert "no best model yet, playing the final one" in out
     assert "goal 1/2 [" in out and "goal 2/2 [" in out
     assert "2 goals:" in out
+
+
+@pytest.mark.sim
+def test_cli_saves_the_rerun_recording(urdf, tmp_path, monkeypatch, capsys):
+    """so101-core's Visualizer has the joint plots (policy command, sent, measured, velocities, sim velocity and
+    effort); so101-rl adds only the policy's actions and the task."""
+    run = untrained_run(tmp_path / "untrained", SafetyLimits.load())
+    rrd = tmp_path / "play.rrd"
+    monkeypatch.setattr("so101.safety.REST_HZ", 1000.0)
+
+    cli.main([str(run), "--no-viewer", "-n", "2", "--seconds", "0.5", "--seed", "0", "--save", str(rrd)])
+    assert f"Open it with: uv run rerun {rrd}" in capsys.readouterr().out
+
+    data = scalars(rrd)
+    steps = 2 * 15
+    for joint in ARM_JOINTS:
+        for series in ("position/command", "position/sent", "position/measured", "effort/reported"):
+            assert len(data[f"/joints/{joint}/{series}"]) == steps, (joint, series)
+        for series in ("velocity/command", "velocity/sent", "velocity/measured"):
+            assert len(data[f"/joints/{joint}/{series}"]) == steps - 1, (joint, series)  # differences
+        assert len(data[f"/policy/action/{joint}"]) == steps
+    assert len(data["/task/distance"]) == steps
+    times = [t for t, _ in data["/task/distance"]]
+    assert times == sorted(times) and times[-1] == pytest.approx(steps * 0.034)  # 17 physics steps of 2 ms each
+
+    logged = {chunk.entity_path for chunk in rr.chunk.RrdReader(rrd).stream().to_chunks()}
+    assert {"/task/goal", "/task/tip", "/task/trail", "/task/log"} <= logged
+    assert "/follower/joint_transforms/shoulder_pan" in logged  # the arm, drawn by the core Visualizer
+
+
+@pytest.mark.sim
+def test_rerun_velocities_of_a_steady_pan(urdf, tmp_path, monkeypatch):
+    """A policy that only pans: the target ramps 0.05 rad per step, and a step is 17 physics steps of 2 ms on the sim's
+    clock (not 1/30 s), so the commanded velocity is 0.05 / 0.034 rad/s. Once the arm follows the ramp, the measured
+    velocity (finite difference, the average over a step) matches it. The sim's reported velocity is the speed at the
+    end of each step, when the servo has nearly reached that step's target and slows down: steady, but lower. A jumpy
+    policy makes the stiff servo overshoot within a step, and then the two even point opposite ways: the plots show
+    that."""
+
+    class Pan:
+        def predict(self, observation, deterministic=False):
+            return np.array([1.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32), None
+
+    run = untrained_run(tmp_path / "pan", SafetyLimits.load())
+    monkeypatch.setattr(
+        "so101_rl.policy.load_run", lambda path, best=False: (Pan(), json.loads((run / "config.json").read_text()))
+    )
+    monkeypatch.setattr("so101.safety.REST_HZ", 1000.0)
+    rrd = tmp_path / "pan.rrd"
+    cli.main([str(run), "--no-viewer", "-n", "1", "--seconds", "1.0", "--seed", "0", "--save", str(rrd)])
+
+    data = scalars(rrd)
+    ramp = 0.05 / 0.034
+    commanded = [v for _, v in data["/joints/shoulder_pan/velocity/command"]]
+    assert commanded == pytest.approx([ramp] * 29)
+    assert [v for _, v in data["/joints/shoulder_pan/velocity/sent"]] == pytest.approx(commanded)  # nothing cut
+    steady = slice(-10, None)
+    measured = np.array([v for _, v in data["/joints/shoulder_pan/velocity/measured"]][steady])
+    reported = np.array([v for _, v in data["/joints/shoulder_pan/velocity/reported"]][steady])
+    assert measured == pytest.approx(ramp, abs=0.05)
+    assert np.ptp(reported) < 0.01 and 0.5 * ramp < reported.mean() < ramp
+    assert [v for _, v in data["/policy/action/shoulder_pan"]] == pytest.approx([1.0] * 30)
 
 
 @pytest.mark.sim
