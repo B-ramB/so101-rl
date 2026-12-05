@@ -58,7 +58,10 @@ the device, the **safety limits used**, package versions, the git commits of so1
 uncommitted changes), and after training a `result` block: steps done, interrupted, wall time, number of
 evaluations, best and last mean eval reward and success rate.
 
-Load a policy:
+To watch a run's policy in the MuJoCo viewer, through `SafeFollower` as on the real arm: `uv run so101-rl-play
+runs/<name>` ([play.md](play.md)).
+
+Load a policy in a Gymnasium env:
 
 ```python
 import gymnasium as gym
