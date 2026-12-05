@@ -13,6 +13,7 @@ dependencies = [
 [project.scripts]
 so101-rl-train = "so101_rl.cli.train:main"
 so101-rl-compare = "so101_rl.cli.compare:main"
+so101-rl-play = "so101_rl.cli.play:main"
 
 [build-system]
 requires = ["hatchling"]
