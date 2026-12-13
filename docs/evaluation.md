@@ -201,4 +201,4 @@ The runs of [training.md](training.md#results-so101reach-v0), benchmarked on an 
 - No run touched the table; only the probe was held at the workspace boundary.
 - **Speed:** 100 episodes (12 000 env steps) take about 2.5 s on the CPU.
 
-Where in the goal space a policy fails (a map over radius × height × angle) is a separate issue, split off #18.
+Where in the goal space a policy fails (a map over radius × height × angle) comes with #21, split off #18.
