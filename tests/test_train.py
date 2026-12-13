@@ -9,10 +9,10 @@ from datetime import datetime
 
 import numpy as np
 import pytest
+from helpers import InterruptAt
 from so101.paths import FOLLOWER_URDF
 from so101.safety import SafetyLimits, Workspace
 from stable_baselines3 import PPO, SAC, TD3
-from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.noise import NormalActionNoise
 
 from so101_rl.cli import train as cli
@@ -153,19 +153,6 @@ def test_make_env_uses_the_run_kwargs_and_limits(urdf):
         assert reach.limits.workspace.z_min == 0.05  # narrowed from safety.json's 0.01
     finally:
         env.close()
-
-
-class InterruptAt(BaseCallback):
-    """Raises KeyboardInterrupt (what Ctrl+C does) after `steps` env steps."""
-
-    def __init__(self, steps: int):
-        super().__init__()
-        self.steps = steps
-
-    def _on_step(self) -> bool:
-        if self.num_timesteps >= self.steps:
-            raise KeyboardInterrupt
-        return True
 
 
 @pytest.mark.slow

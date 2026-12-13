@@ -180,7 +180,7 @@ def run_policy(
     Ctrl+C ends the loop as running out of goals does: a `SafeFollower` moves to its rest pose before disconnecting
     (Ctrl+C again skips that). Errors are raised after disconnecting.
     """
-    with _one_interrupt_per_ctrl_c():
+    with one_interrupt_per_ctrl_c():
         hooks = (on_goal, on_result, on_step)
         return _run_policy(follower, model, io, goals, control_hz, seconds_per_goal, realtime, *hooks)
 
@@ -225,7 +225,7 @@ def _run_policy(
 
 
 @contextlib.contextmanager
-def _one_interrupt_per_ctrl_c() -> Iterator[None]:
+def one_interrupt_per_ctrl_c() -> Iterator[None]:
     """Raise KeyboardInterrupt once per Ctrl+C: ignore a SIGINT within `SAME_CTRL_C_S` of the last one.
 
     Under `uv run` one Ctrl+C arrives twice. Without this, the second one would skip the rest pose the first one
