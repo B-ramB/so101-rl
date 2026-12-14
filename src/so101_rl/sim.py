@@ -24,8 +24,8 @@ from pathlib import Path
 import mujoco
 import numpy as np
 from so101.conventions import GRIPPER, JOINTS
-from so101.paths import MUJOCO_DIR, pretty
 from so101.sim.model import ROBOT_XML, ensure_model, load_model
+from so101.utils.paths import MUJOCO_DIR, pretty
 
 SCENES_DIR = Path(__file__).resolve().parent / "scenes"
 

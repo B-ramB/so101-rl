@@ -13,9 +13,9 @@ import pytest
 from gymnasium.utils.env_checker import check_env
 from so101.conventions import JOINTS
 from so101.kinematics import ArmPoints
-from so101.paths import FOLLOWER_URDF
 from so101.safety import SafeFollower, SafetyLimits, Workspace
 from so101.sim.follower import MujocoFollower
+from so101.utils.paths import FOLLOWER_URDF
 
 from so101_rl.envs.reach import (
     EE,

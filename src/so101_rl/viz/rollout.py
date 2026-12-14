@@ -12,7 +12,7 @@ import gymnasium as gym
 import numpy as np
 import rerun as rr
 from so101.conventions import GRIPPER, GRIPPER_LOWER, GRIPPER_UPPER, rescale_gripper
-from so101.paths import FOLLOWER_URDF
+from so101.utils.paths import FOLLOWER_URDF
 from so101.viz.rerun_arm import ArmModel
 from stable_baselines3.common.callbacks import BaseCallback
 

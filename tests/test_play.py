@@ -18,9 +18,9 @@ import numpy as np
 import pytest
 import rerun as rr
 from so101.conventions import JOINTS
-from so101.paths import FOLLOWER_URDF
 from so101.safety import SafeFollower, SafetyLimits, Workspace
 from so101.sim.follower import MujocoFollower
+from so101.utils.paths import FOLLOWER_URDF
 from stable_baselines3 import SAC
 
 from so101_rl import policy

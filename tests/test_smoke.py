@@ -2,8 +2,8 @@
 
 import pytest
 from so101.conventions import JOINTS
-from so101.paths import FOLLOWER_URDF
 from so101.sim.follower import MujocoFollower
+from so101.utils.paths import FOLLOWER_URDF
 
 
 def test_package_imports():

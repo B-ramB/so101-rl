@@ -9,8 +9,8 @@ from datetime import datetime
 
 import numpy as np
 import pytest
-from so101.paths import FOLLOWER_URDF
 from so101.safety import SafetyLimits, Workspace
+from so101.utils.paths import FOLLOWER_URDF
 from stable_baselines3 import PPO, SAC, TD3
 from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.noise import NormalActionNoise

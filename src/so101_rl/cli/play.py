@@ -73,9 +73,9 @@ def main(argv: list[str] | None = None) -> None:
 def play(args: argparse.Namespace) -> list[float]:
     """Play the run as `args` says; returns each finished goal's final distance (m)."""
     # Imported only now, after any restart under mjpython: torch, SB3 and MuJoCo take about a second.
-    from so101.paths import SAFETY_CONFIG_PATH, pretty
     from so101.safety import SafeFollower, SafetyLimits
     from so101.sim.follower import MujocoFollower
+    from so101.utils.paths import SAFETY_CONFIG_PATH, pretty
 
     from so101_rl.envs.reach import SCENE
     from so101_rl.policy import (
@@ -121,7 +121,7 @@ def play(args: argparse.Namespace) -> list[float]:
     robot = SafeFollower(sim, limits, workspace=settings["workspace"])
     visualizer = log = None
     if record:
-        from so101.paths import FOLLOWER_URDF
+        from so101.utils.paths import FOLLOWER_URDF
         from so101.viz.rerun_arm import Visualizer
 
         from so101_rl.viz.play import PolicyLog, play_views
