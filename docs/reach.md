@@ -97,6 +97,11 @@ learns to reach **and hold**. `info` has `distance`, `is_success` (SB3 reads it)
 step `reward_terms`: each term above with its sign (`distance`, `success`, `action`, `workspace`, `contact`), summing
 to the reward. Rerun plots them per step (see [visualization.md](visualization.md)).
 
+Two more keys are for evaluation only, not the reward ([evaluation.md](evaluation.md)): `joint_limit`, True when the
+step clamped a target at a soft joint limit (the policy pushed a joint against it), and `joint_speed`, the fastest arm
+joint over the step in rad/s (max |Δq| / Δt, with Δt on the sim's clock: 17 physics steps of 2 ms at 30 Hz). Both are
+False / 0 after a reset. How the task is benchmarked is `EVAL_SPEC` in `so101_rl/envs/reach.py`.
+
 The workspace hold always applies: without it the policy could learn moves the real arm's `SafeFollower` would
 stop. The two penalties are configurable: set a cost to 0 to turn it off. The floor contact is a sim-only signal for
 the parts of the arm between the checked points.

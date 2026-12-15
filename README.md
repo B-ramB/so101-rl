@@ -12,6 +12,7 @@ and [Gymnasium](https://gymnasium.farama.org).
 | `uv run rerun runs/<name>/rerun.rrd` | Review a run: curves, and the policy reaching the same goals after every evaluation |
 | `uv run so101-rl-compare runs/<a> runs/<b> ...` | Compare runs in Rerun: curves overlaid, a table of what differs, the policies side by side |
 | `uv run so101-rl-play runs/<name>` | Watch a trained policy reach random goals in the MuJoCo viewer, through `SafeFollower` as on the real arm ([docs/play.md](docs/play.md)) |
+| `uv run so101-rl-eval runs/<name> ...` | Benchmark trained policies on 100 held-out episodes: success with a 95 % interval, distance, smoothness, safety ([docs/evaluation.md](docs/evaluation.md)) |
 
 ## Install
 
@@ -29,7 +30,8 @@ lerobot is pinned to `>=0.6.1,<0.7` (`[tool.uv] constraint-dependencies`), the r
 `SafeFollower` was checked against. That also keeps torch at 2.11.
 
 Training output goes to `runs/` (git-ignored): one folder per run with the model, the best model, the config and
-the curves, including a Rerun recording. See [docs/training.md](docs/training.md) and
+the curves, including a Rerun recording, and after training a benchmark of the best model. See
+[docs/training.md](docs/training.md), [docs/evaluation.md](docs/evaluation.md) and
 [docs/visualization.md](docs/visualization.md).
 
 ## Envs

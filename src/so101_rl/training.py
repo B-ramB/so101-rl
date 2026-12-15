@@ -13,6 +13,7 @@ The command line is `so101-rl-train` (`so101_rl.cli.train`). A run folder holds:
         progress.csv            every logged metric (SB3 logger)
         tb/                     TensorBoard events: `uv run tensorboard --logdir runs`
         eval/evaluations.npz    every evaluation (EvalCallback)
+        eval/benchmark_<which>.{csv,json}   the held-out benchmark of the best or final model (so101_rl.evaluate)
         monitor/<rank>.monitor.csv   every training episode: reward, length, is_success, final distance
 
 `train` takes extra SB3 callbacks, extra logger output formats and a callback to run after each evaluation, so other
@@ -232,7 +233,7 @@ def train(
             verbose=1,
         )
         config = _config_json(cfg, limits, model)
-        _write_json(run / "config.json", config)
+        write_json(run / "config.json", config)
         started = True
 
         start = time.perf_counter()
@@ -247,7 +248,7 @@ def train(
                 print(f"\nInterrupted after {model.num_timesteps:,} steps; saving the model so far.", flush=True)
         model.save(run / "model.zip")
         config["result"] = _result(model, evaluation, interrupted, time.perf_counter() - start)
-        _write_json(run / "config.json", config)
+        write_json(run / "config.json", config)
         return run
     except BaseException:
         if created and not started:  # nothing trained yet: don't leave a folder that blocks the same name
@@ -281,8 +282,8 @@ def _config_json(cfg: RunConfig, limits: SafetyLimits, model: BaseAlgorithm) -> 
         "device": str(model.device),
         "safety_limits": limits_to_dict(limits),
         "started": datetime.now().isoformat(timespec="seconds"),
-        "versions": _versions(),
-        "git": {"so101-rl": _git_commit(Path(__file__)), "so101-core": _git_commit(Path(_core_file()))},
+        "versions": versions(),
+        "git": git_commits(),
         "result": None,
     }
 
@@ -307,14 +308,15 @@ def _finite_or_none(value: float) -> float | None:
     return float(value) if np.isfinite(value) else None
 
 
-def _write_json(path: Path, data: dict) -> None:
+def write_json(path: Path, data: dict | list) -> None:
     """Write atomically, so a reader never sees half a file."""
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(data, indent=2) + "\n")
     os.replace(tmp, path)
 
 
-def _versions() -> dict[str, str | None]:
+def versions() -> dict[str, str | None]:
+    """The installed versions of the packages a run depends on (`PACKAGES`); None for one that is missing."""
     versions = {}
     for package in PACKAGES:
         try:
@@ -322,6 +324,11 @@ def _versions() -> dict[str, str | None]:
         except metadata.PackageNotFoundError:
             versions[package] = None
     return versions
+
+
+def git_commits() -> dict[str, str | None]:
+    """The git commits of the so101-rl and so101-core checkouts in use (see `_git_commit`)."""
+    return {"so101-rl": _git_commit(Path(__file__)), "so101-core": _git_commit(Path(_core_file()))}
 
 
 def _core_file() -> str:

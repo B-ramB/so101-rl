@@ -13,6 +13,9 @@ uv run tensorboard --logdir runs                         # the curves in TensorB
 Ctrl+C stops training and still saves `model.zip`; `config.json` then has `"interrupted": true`. An existing run
 folder is never overwritten: pick another `--name`.
 
+At the end (also after Ctrl+C) the best model is benchmarked on 100 held-out episodes, with a 95 % interval on its
+success rate: see [evaluation.md](evaluation.md). `--benchmark 0` skips that.
+
 ## Options
 
 | Flag | Default | |
@@ -30,6 +33,7 @@ folder is never overwritten: pick another `--name`.
 | `--runs-dir` | `runs/` | where run folders go |
 | `--view` | off | open the Rerun viewer and watch the run live ([visualization.md](visualization.md)) |
 | `--no-rerun` | off | don't write `rerun.rrd` |
+| `--benchmark` | 100 | benchmark the best model on N held-out episodes at the end, also after Ctrl+C; `0` = off ([evaluation.md](evaluation.md)) |
 
 TD3 gets action noise with sigma 0.1 by default: SB3's TD3 has none, and then barely explores.
 
@@ -47,6 +51,7 @@ runs/<name>/
 ├── progress.csv               every logged metric
 ├── tb/                        TensorBoard events
 ├── eval/evaluations.npz       every evaluation: rewards, lengths, successes
+├── eval/benchmark_<which>.*   the held-out benchmark of the best or final model: per episode (.csv), summary (.json)
 ├── monitor/<rank>.monitor.csv every training episode: reward, length, is_success, final distance
 └── rerun.rrd                  the Rerun recording: curves and fixed-seed rollouts (`uv run rerun runs/<name>/rerun.rrd`)
 ```
@@ -56,7 +61,8 @@ To review runs in Rerun (one run, or several compared side by side), see [visual
 `config.json` holds the env id and env kwargs, the algo and algo kwargs, seed, `n_envs`, steps, the eval settings,
 the device, the **safety limits used**, package versions, the git commits of so101-rl and so101-core (`-dirty` with
 uncommitted changes), and after training a `result` block: steps done, interrupted, wall time, number of
-evaluations, best and last mean eval reward and success rate.
+evaluations, best and last mean eval reward and success rate. After a benchmark it also has a `benchmark` block:
+the summary per model ([evaluation.md](evaluation.md#files)).
 
 To watch a run's policy in the MuJoCo viewer, through `SafeFollower` as on the real arm: `uv run so101-rl-play
 runs/<name>` ([play.md](play.md)).
@@ -99,6 +105,10 @@ SAC reaches the #4 target, **≥ 90 % eval success (tip within 2 cm) in ≤ 300k
 tuning was needed. The best model (`best/best_model.zip`, by mean eval reward) is from 270k steps: 100 % success, mean
 episode reward 7.75. Each evaluation is only 10 episodes, so single evaluations move in steps of 10 % and dip now and
 then (60 % at 220k): judge the trend, not one point.
+
+On the held-out benchmark (100 episodes, [evaluation.md](evaluation.md#results-so101reach-v0)) the full run's best
+model scores **94 % [87.5, 97.2]** and its final model 97 % [91.5, 99.0]: both validated. The probe's best model scores
+29 % [21.0, 38.5], not the 50 % its last evaluation showed.
 
 **CPU or GPU:** for these small networks the CPU is faster. An 8 000-step SAC run took 29.5 s on the CPU (271 steps/s)
 and 65.3 s on MPS (122 steps/s). `--device auto` uses CUDA when there is one and the CPU otherwise (never MPS), which

@@ -234,7 +234,7 @@ def test_episode_truncates_and_never_terminates(env):
         _, reward, terminated, truncated, info = env.step(env.action_space.sample())
         assert not terminated
         assert truncated == (step == env.max_steps)
-        assert set(info) == {"distance", "is_success", "held", "contact", "reward_terms"}
+        assert set(info) == {"distance", "is_success", "held", "contact", "joint_limit", "joint_speed", "reward_terms"}
         assert isinstance(reward, float)
     assert env.max_steps == 120
 
@@ -266,6 +266,35 @@ def test_success_when_the_goal_is_the_current_tip(env):
     tip = env.io.ee.copy()
     _, info = env.reset(seed=0, options={"goal": tip})  # same seed: same start pose
     assert info["distance"] < env.success_m and info["is_success"]
+
+
+def test_joint_limit_when_a_joint_is_pushed_against_its_soft_limit(env):
+    """`info["joint_limit"]`: the step clamped a target at a soft limit (for the benchmark's safety counts)."""
+    _, info = env.reset(seed=0)
+    assert info["joint_limit"] is False
+    pan = np.zeros(len(ARM_JOINTS))
+    pan[ARM_JOINTS.index("shoulder_pan")] = 1.0
+    upper = env.io.upper[ARM_JOINTS.index("shoulder_pan")]
+    flags = []
+    for _ in range(80):  # 0.05 rad per step: about 40 steps from home to the limit
+        *_, info = env.step(pan)
+        flags.append(info["joint_limit"])
+    assert env.io.targets[ARM_JOINTS.index("shoulder_pan")] == upper
+    assert not flags[0] and flags[-1]  # free at first, pushing against the limit at the end
+    *_, info = env.step(np.zeros(len(ARM_JOINTS)))
+    assert info["joint_limit"] is False  # holding at the limit is not pushing against it
+
+
+def test_joint_speed_of_a_steady_pan(env):
+    """`info["joint_speed"]`: the fastest joint over the step on the sim's clock. A steady pan ramps its target 0.05
+    rad per step of 0.034 s (17 physics steps of 2 ms), and the arm follows (see test_play's steady-pan test)."""
+    _, info = env.reset(seed=3)
+    assert info["joint_speed"] == 0.0
+    pan = np.zeros(len(ARM_JOINTS))
+    pan[ARM_JOINTS.index("shoulder_pan")] = 1.0
+    speeds = [env.step(pan)[-1]["joint_speed"] for _ in range(25)]
+    assert np.mean(speeds[-10:]) == pytest.approx(0.05 / 0.034, rel=0.05)
+    assert min(speeds) >= 0.0
 
 
 def test_reach_io_rejects_unsafe_settings(urdf):
