@@ -10,6 +10,8 @@ changing it breaks policies trained before.
 The env applies the same workspace rule as so101-core's `SafeFollower` (`so101.safety.leaves_workspace`): a step that
 would take the arm out of the workspace from so101_config/safety.json (the table), narrowed by the env's own
 `workspace`, is held. So `SafeFollower` never has to clip or hold this policy on the real arm.
+
+How the task is benchmarked (`so101-rl-eval`) is `EVAL_SPEC` at the end of this module; see docs/evaluation.md.
 """
 
 import time
@@ -23,6 +25,7 @@ from so101.kinematics import ArmPoints
 from so101.safety import SafetyLimits, Workspace, leaves_workspace
 from so101.sim.follower import MujocoFollower
 
+from so101_rl.evalspec import Episode, EvalSpec, Metric, Thresholds
 from so101_rl.sim import ARM_JOINTS, SUFFIX, Kinematics, install_scene
 
 SCENE = "scene_reach.xml"
@@ -102,6 +105,7 @@ class ReachIO:
         self.arm = ArmPoints()
         self.targets: np.ndarray | None = None  # the five arm joint targets (rad)
         self.held = False  # the last act() was held at the workspace boundary
+        self.at_limit = False  # the last act() clamped a target at a soft joint limit
         self.ee: np.ndarray | None = None  # the tip position from the last observe()
 
     @property
@@ -112,6 +116,7 @@ class ReachIO:
         """Start from the measured joints: they become the targets (clamped into the soft limits)."""
         self.targets = np.clip(arm_positions(obs), self.lower, self.upper)
         self.held = False
+        self.at_limit = False
 
     def observe(self, obs: Mapping[str, float], goal: Sequence[float]) -> np.ndarray:
         """`[q, target, ee, goal, goal - ee]` as a new 19 x float32 array."""
@@ -123,12 +128,15 @@ class ReachIO:
     def act(self, action: Sequence[float]) -> dict[str, float]:
         """Action in [-1, 1]^5 (clipped) -> new targets as {"<joint>.pos": rad} for every joint, gripper included.
 
-        Each target changes by `action * action_scale` and is clamped to the soft limits. When that would take the arm
-        out of the workspace, all targets stay where they are and `held` is True (`so101.safety.leaves_workspace`).
+        Each target changes by `action * action_scale` and is clamped to the soft limits; `at_limit` is True when that
+        clamp changed a target (the policy pushed a joint against its limit). When the move would take the arm out of
+        the workspace, all targets stay where they are and `held` is True (`so101.safety.leaves_workspace`).
         """
         self._check_reset()
         action = np.clip(np.asarray(action, dtype=np.float64).reshape(len(ARM_JOINTS)), -1.0, 1.0)
-        targets = np.clip(self.targets + action * self.action_scale, self.lower, self.upper)
+        wanted = self.targets + action * self.action_scale
+        targets = np.clip(wanted, self.lower, self.upper)
+        self.at_limit = bool(np.any(targets != wanted))
         self.held = leaves_workspace(self.pose(), _pose(targets, self.gripper), self.workspace, self.arm)
         if not self.held:
             self.targets = targets
@@ -260,6 +268,8 @@ class ReachEnv(gym.Env):
         self.goal = np.zeros(3)
         self._steps = 0
         self._next_frame = 0.0
+        self._q = np.zeros(len(ARM_JOINTS))  # measured arm joints after the last reset or step
+        self._t = 0.0  # the sim time then (s)
 
     def reset(self, *, seed: int | None = None, options: dict | None = None) -> tuple[np.ndarray, dict]:
         """Home, a new goal (or `options["goal"]`), then drive to a random start pose with `send_action`.
@@ -286,22 +296,25 @@ class ReachEnv(gym.Env):
         self.io.reset(obs)
         observation = self.io.observe(obs, self.goal)
         self._steps = 0
+        self._q, self._t = arm_positions(obs), float(self.robot.data.time)
         self._next_frame = time.perf_counter()
-        return observation, self._info(held=False, contact=False)
+        return observation, self._info(held=False, contact=False, joint_limit=False, joint_speed=0.0)
 
     def step(self, action) -> tuple[np.ndarray, float, bool, bool, dict]:
         """reward = -distance + success_bonus·[distance < success_m] - action_cost·‖a‖²
         - workspace_cost·[step held at the workspace] - contact_cost·[the arm touches the floor]
 
-        `info["reward_terms"]` has each term with its sign; the reward is their sum.
+        `info["reward_terms"]` has each term with its sign; the reward is their sum. `info["joint_limit"]` and
+        `info["joint_speed"]` are not in the reward: they are for evaluation (`EVAL_SPEC`).
         """
         action = np.clip(np.asarray(action, dtype=np.float64), -1.0, 1.0)
         self.robot.send_action(self.io.act(action))
-        observation = self.io.observe(self.robot.get_observation(), self.goal)
+        measured = self.robot.get_observation()
+        observation = self.io.observe(measured, self.goal)
         self._steps += 1
 
         held, contact = self.io.held, self._touches_floor()
-        info = self._info(held, contact)
+        info = self._info(held, contact, self.io.at_limit, self._joint_speed(arm_positions(measured)))
         info["reward_terms"] = {
             "distance": -info["distance"],
             "success": self.success_bonus * info["is_success"],
@@ -332,9 +345,27 @@ class ReachEnv(gym.Env):
             raise ValueError(f'options["goal"] {goal.tolist()} is outside the goal region {self.goal_region}')
         return goal
 
-    def _info(self, held: bool, contact: bool) -> dict:
+    def _info(self, held: bool, contact: bool, joint_limit: bool, joint_speed: float) -> dict:
         distance = float(np.linalg.norm(self.goal - self.io.ee))
-        return {"distance": distance, "is_success": distance < self.success_m, "held": held, "contact": contact}
+        return {
+            "distance": distance,
+            "is_success": distance < self.success_m,
+            "held": held,
+            "contact": contact,
+            "joint_limit": joint_limit,
+            "joint_speed": joint_speed,
+        }
+
+    def _joint_speed(self, q: np.ndarray) -> float:
+        """The fastest arm joint over the last step (rad/s): max |dq| / dt, with dt on the sim's clock.
+
+        A step is whole physics steps (17 of 2 ms at 30 Hz: 0.034 s, not 1/30 s), so the sim time is the true dt.
+        """
+        t = float(self.robot.data.time)
+        dt = t - self._t
+        speed = float(np.max(np.abs(q - self._q)) / dt) if dt > 0 else 0.0
+        self._q, self._t = q, t
+        return speed
 
     def _touches_floor(self) -> bool:
         pairs = self.robot.data.contact.geom  # (ncon, 2) geom ids of the active contacts
@@ -352,3 +383,47 @@ class ReachEnv(gym.Env):
             time.sleep(delay)
         else:
             self._next_frame = time.perf_counter()
+
+
+# --- evaluation: how so101-rl-eval benchmarks this task (registered in so101_rl.envs.EVAL_SPECS) -----------------------
+
+
+def _steps_to_success(episode: Episode) -> int | None:
+    """Steps until the tip was first within `success_m` (0: it started there); None if it never was."""
+    for step, info in enumerate(episode.infos):
+        if info.get("is_success"):
+            return step
+    return None
+
+
+def _time_in_zone(episode: Episode) -> float | None:
+    """The fraction of the steps with the tip within `success_m`."""
+    return float(episode.flags("is_success").mean()) if episode.length else None
+
+
+def _max_joint_speed(episode: Episode) -> float | None:
+    """The fastest any arm joint moved over the episode (rad/s, `info["joint_speed"]`)."""
+    speeds = episode.values("joint_speed")
+    return float(np.nanmax(speeds)) if speeds.size and not np.all(np.isnan(speeds)) else None
+
+
+def _goal(axis: int):
+    return lambda episode: float(episode.observations[0][GOAL][axis])
+
+
+EVAL_SPEC = EvalSpec(
+    name="reach",
+    version=1,
+    success="is_success",
+    safety=("held", "joint_limit", "contact"),
+    metrics={
+        "final_distance": Metric(lambda ep: float(ep.last("distance")), "m", ("mean", "median", "p90", "max")),
+        "steps_to_success": Metric(_steps_to_success, "steps", ("mean", "median", "max")),
+        "time_in_zone": Metric(_time_in_zone, "fraction", ("mean",)),
+        "max_joint_speed": Metric(_max_joint_speed, "rad/s", ("mean", "max")),
+        "goal_x": Metric(_goal(0), "m", ()),
+        "goal_y": Metric(_goal(1), "m", ()),
+        "goal_z": Metric(_goal(2), "m", ()),
+    },
+    validated=Thresholds(min_success=0.90, min_lower=0.85),
+)

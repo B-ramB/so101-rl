@@ -12,20 +12,19 @@ import signal
 import sys
 import time
 from dataclasses import replace
-from pathlib import Path
 
 import numpy as np
 import pytest
 import rerun as rr
+from helpers import REACH_CONFIG, RUNS, finished_reach_run, untrained_run
 from so101.conventions import JOINTS
 from so101.safety import SafeFollower, SafetyLimits, Workspace
 from so101.sim.follower import MujocoFollower
 from so101.utils.paths import FOLLOWER_URDF
-from stable_baselines3 import SAC
 
 from so101_rl import policy
 from so101_rl.cli import play as cli
-from so101_rl.envs.reach import EE, REACH_GOAL_REGION, SCENE, ReachEnv
+from so101_rl.envs.reach import EE, REACH_GOAL_REGION, SCENE
 from so101_rl.policy import (
     PolicyStep,
     limit_differences,
@@ -36,10 +35,6 @@ from so101_rl.policy import (
     run_policy,
 )
 from so101_rl.sim import ARM_JOINTS, install_scene
-from so101_rl.training import env_id, limits_to_dict
-
-RUNS = Path(__file__).resolve().parents[1] / "runs"
-REACH_CONFIG = {"name": "reach", "env_id": env_id("So101Reach-v0"), "env_kwargs": {}}
 
 
 @pytest.fixture(scope="module")
@@ -80,19 +75,6 @@ def reach_robot(limits, cls=SafeFollower):
     return cls(MujocoFollower(scene=install_scene(SCENE)), limits)
 
 
-def untrained_run(folder: Path, trained_limits: SafetyLimits) -> Path:
-    """A run folder with an untrained SAC model.zip (no best model) trained, it says, with `trained_limits`."""
-    folder.mkdir()
-    env = ReachEnv()
-    try:
-        SAC("MlpPolicy", env, buffer_size=1_000, device="cpu").save(folder / "model.zip")
-    finally:
-        env.close()
-    config = REACH_CONFIG | {"name": folder.name, "algo": "sac", "safety_limits": limits_to_dict(trained_limits)}
-    (folder / "config.json").write_text(json.dumps(config))
-    return folder
-
-
 def scalars(path) -> dict[str, list[tuple[float, float]]]:
     """{entity: [(time in s, value), ...]} of the scalar series in an .rrd file, in time order."""
     found = collections.defaultdict(list)
@@ -103,22 +85,6 @@ def scalars(path) -> dict[str, list[tuple[float, float]]]:
             values = [v[0] for v in batch.column("Scalars:scalars").to_pylist()]
             found[chunk.entity_path] += [(ns / 1e9, v) for ns, v in zip(nanoseconds, values, strict=True)]
     return {entity: sorted(points) for entity, points in found.items()}
-
-
-def finished_reach_run() -> Path | None:
-    """The newest run in runs/ that finished training on So101Reach-v0 with at least 90 % eval success (#4)."""
-    finished = []
-    for path in RUNS.glob("*/config.json"):
-        config = json.loads(path.read_text())
-        result = config.get("result") or {}
-        if (
-            config.get("env_id") == env_id("So101Reach-v0")
-            and result.get("interrupted") is False
-            and (result.get("best_success_rate") or 0.0) >= 0.9
-            and (path.parent / "best" / "best_model.zip").is_file()
-        ):
-            finished.append((result.get("finished", ""), path.parent))
-    return max(finished)[1] if finished else None
 
 
 # --- pure logic ---------------------------------------------------------------------------------------------------
