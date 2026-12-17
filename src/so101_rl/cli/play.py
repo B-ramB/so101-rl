@@ -121,13 +121,11 @@ def play(args: argparse.Namespace) -> list[float]:
     robot = SafeFollower(sim, limits, workspace=settings["workspace"])
     visualizer = log = None
     if record:
-        from so101.utils.paths import FOLLOWER_URDF
         from so101.viz.rerun_arm import Visualizer
 
         from so101_rl.viz.play import PolicyLog, play_views
 
         visualizer = Visualizer(
-            show_urdf=FOLLOWER_URDF.exists(),
             leader_model=False,
             command_label="policy",
             app_id="so101_rl_play",

@@ -1,7 +1,7 @@
 """Shared pytest setup.
 
-SO101_HOME must point at a temp dir before anything imports so101: so101.utils.paths binds its paths at import time, and the
-tests must never write to this repo's so101_config/. This repo's URDFs are symlinked into the temp home, so sim tests
+SO101_HOME must point at a temp dir before anything imports so101: so101.utils.paths binds its paths at import time,
+and the tests must never write to this repo's so101_config/. This repo's URDFs are symlinked into the temp home, so sim tests
 use the real URDFs through so101's default paths, while the MuJoCo model is generated in the temp home.
 """
 

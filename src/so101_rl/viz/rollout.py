@@ -12,7 +12,7 @@ import gymnasium as gym
 import numpy as np
 import rerun as rr
 from so101.conventions import GRIPPER, GRIPPER_LOWER, GRIPPER_UPPER, rescale_gripper
-from so101.utils.paths import FOLLOWER_URDF
+from so101.description import RobotDescription
 from so101.viz.rerun_arm import ArmModel
 from stable_baselines3.common.callbacks import BaseCallback
 
@@ -45,7 +45,8 @@ def rollout_seeds(n: int) -> tuple[int, ...]:
 class RolloutRecorder:
     """Logs the episodes of one arm in a reach env.
 
-    arm: entity name of the arm (one path part). The URDF, goal, tip and trail go under it.
+    arm: entity name of the arm (one path part). The follower URDF in use (so101_config/description.json), goal, tip and
+        trail go under it.
     series: this arm's name in the plots (usually the run).
     plots: the entity root of the plots: `<plots>/distance/<series>`, `<plots>/reward/<series>` and `<plots>/log`.
     offset: where the arm stands (m, world frame); everything 3D is shifted by it, so arms can stand side by side.
@@ -75,7 +76,7 @@ class RolloutRecorder:
         self.color = color
         self.detail = detail
         with active(rec):
-            self.model = ArmModel(arm, FOLLOWER_URDF)
+            self.model = ArmModel(arm, RobotDescription.load().follower_urdf)
             self.model.log_placement(self.offset.tolist())
         if label is not None:
             position = self.offset + (0.0, 0.0, LABEL_HEIGHT)
