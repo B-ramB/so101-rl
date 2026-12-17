@@ -14,8 +14,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 from helpers import InterruptAt, finished_reach_run, untrained_run
-from so101.paths import FOLLOWER_URDF
 from so101.safety import SafetyLimits
+from so101.utils.paths import FOLLOWER_URDF
 
 from so101_rl import evaluate
 from so101_rl.cli import evaluate as cli

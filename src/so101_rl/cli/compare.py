@@ -13,7 +13,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from so101.paths import pretty
+from so101.utils.paths import pretty
 
 from so101_rl.viz.compare import compare
 from so101_rl.viz.recording import RUN_COLORS

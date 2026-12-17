@@ -37,8 +37,8 @@ from typing import Any
 
 import gymnasium as gym
 import numpy as np
-from so101.paths import find_project_root
 from so101.safety import SafetyLimits, Workspace
+from so101.utils.paths import find_project_root
 from stable_baselines3 import PPO, SAC, TD3
 from stable_baselines3.common.base_class import BaseAlgorithm
 from stable_baselines3.common.callbacks import BaseCallback, CallbackList, EvalCallback

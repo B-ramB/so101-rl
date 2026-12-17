@@ -19,8 +19,8 @@ import json
 import sys
 from pathlib import Path
 
-from so101.paths import pretty
 from so101.safety import SafetyLimits
+from so101.utils.paths import pretty
 
 from so101_rl.policy import one_interrupt_per_ctrl_c
 from so101_rl.training import ALGOS, DEFAULT_N_ENVS, RunConfig, default_runs_dir, load_config, train

@@ -18,9 +18,9 @@ import pytest
 import rerun as rr
 from helpers import REACH_CONFIG, RUNS, finished_reach_run, untrained_run
 from so101.conventions import JOINTS
-from so101.paths import FOLLOWER_URDF
 from so101.safety import SafeFollower, SafetyLimits, Workspace
 from so101.sim.follower import MujocoFollower
+from so101.utils.paths import FOLLOWER_URDF
 
 from so101_rl import policy
 from so101_rl.cli import play as cli
