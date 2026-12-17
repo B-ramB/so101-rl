@@ -1379,13 +1379,14 @@ wheels = [
 
 [[package]]
 name = "so101-core"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "../so101-core" }
 dependencies = [
     { name = "huggingface-hub" },
     { name = "lerobot", extra = ["feetech", "hardware"] },
     { name = "numpy" },
     { name = "rerun-sdk" },
+    { name = "scipy" },
     { name = "yourdfpy" },
 ]
 
@@ -1401,6 +1402,7 @@ requires-dist = [
     { name = "mujoco", marker = "extra == 'sim'", specifier = ">=4.0" },
     { name = "numpy", specifier = ">=2.2.6" },
     { name = "rerun-sdk", specifier = ">=0.40.0" },
+    { name = "scipy", specifier = ">=1.14" },
     { name = "yourdfpy", specifier = ">=0.0.60" },
 ]
 provides-extras = ["sim"]
