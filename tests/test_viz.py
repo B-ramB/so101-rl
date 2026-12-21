@@ -12,8 +12,8 @@ import time
 import numpy as np
 import pytest
 import rerun as rr
-from so101.paths import FOLLOWER_URDF
 from so101.safety import SafetyLimits
+from so101.utils.paths import FOLLOWER_URDF
 
 from so101_rl.cli import compare as compare_cli
 from so101_rl.envs.reach import ReachEnv
