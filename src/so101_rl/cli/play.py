@@ -1,4 +1,4 @@
-"""Watch a trained reach policy in the MuJoCo sim, through SafeFollower as on the real arm.
+"""Run a trained reach policy through SafeFollower: in the MuJoCo sim, or on the real follower.
 
 Run with:
     uv run so101-rl-play runs/<name>                        # best model, 10 random goals, MuJoCo viewer
@@ -6,10 +6,18 @@ Run with:
     uv run so101-rl-play runs/<name> --no-viewer -n 100     # no viewer, as fast as possible: just the distances
     uv run so101-rl-play runs/<name> --rerun                # also in Rerun: per joint the policy's command vs the arm
     uv run so101-rl-play runs/<name> --no-viewer --save play.rrd   # the Rerun recording to a file
+    uv run so101-rl-play runs/<name> --sim  --goal 0.25 0 0.15 --goal 0.2 0.1 0.1   # these goals in the sim first,
+    uv run so101-rl-play runs/<name> --real --goal 0.25 0 0.15 --goal 0.2 0.1 0.1   # then on the real arm
 
-The arm is SafeFollower(MujocoFollower(scene="scene_reach.xml")) with the current so101_config/safety.json. A new
-random goal (the red marker) comes every --seconds, and the arm moves on from where it is, without a reset, as the
-real arm would. Each goal's final tip-to-goal distance is printed. At the end the arm moves to its rest pose.
+The arm is SafeFollower(MujocoFollower(scene="scene_reach.xml")), or with --real SafeFollower(RealFollower) as
+so101-teleop builds it, with the current so101_config/safety.json. Each goal (the red marker in the sim) gets
+--seconds, and the arm moves on from where it is, without a reset, as the real arm does. Each goal's tip position (FK
+of the measured joints) and final tip-to-goal distance are printed. At the end the arm moves slowly (0.03 rad per
+step) to its rest pose, then the torque goes off.
+
+--goal X Y Z (m, the arm's base frame, repeatable) replaces the random goals. Goals are checked before anything
+moves: inside the region the run trained on (x >= 0.05, z >= --min-height, 0.12 <= r <= 0.45 m) and inside the
+workspace of safety.json. --real needs --goal and asks before the arm moves; see docs/real-arm.md.
 
 --rerun / --save use so101-core's Rerun Visualizer: per joint what the policy sent to SafeFollower, what SafeFollower
 sent on and what the arm measured, as positions and velocities, plus the sim's reported velocity and effort. A Policy
@@ -24,6 +32,7 @@ import sys
 from pathlib import Path
 
 MJPYTHON_ENV = "MJPYTHON_BIN"  # mjpython sets this for the Python it starts
+DEFAULT_MIN_HEIGHT = 0.05  # m: the lowest goal z by default, the bottom of the reach goal region
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -31,13 +40,30 @@ def build_parser() -> argparse.ArgumentParser:
         prog="so101-rl-play", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("run", type=Path, help="the run folder, e.g. runs/reach-sac-s0")
+    where = parser.add_mutually_exclusive_group()
+    where.add_argument("--sim", action="store_true", help="run in the MuJoCo sim (the default)")
+    where.add_argument("--real", action="store_true", help="run on the real follower; needs --goal (docs/real-arm.md)")
+    parser.add_argument(
+        "--goal",
+        type=float,
+        nargs=3,
+        action="append",
+        metavar=("X", "Y", "Z"),
+        help="a goal for the gripper tip in m, base frame (repeat for more); replaces the random goals and -n",
+    )
+    parser.add_argument(
+        "--min-height",
+        type=float,
+        default=DEFAULT_MIN_HEIGHT,
+        help="the lowest goal z in m; can only raise the run's goal region (default: %(default)s)",
+    )
     parser.add_argument("--final", action="store_true", help="play the final model instead of the best one")
     parser.add_argument(
         "-n", "--episodes", type=int, default=10, help="goals to reach, 0 for no end (default: %(default)s)"
     )
     parser.add_argument("--seconds", type=float, help="seconds per goal (default: the run's episode length)")
     parser.add_argument("--seed", type=int, help="seed for the goals (default: different goals every time)")
-    parser.add_argument("--no-viewer", action="store_true", help="no MuJoCo viewer: run as fast as possible")
+    parser.add_argument("--no-viewer", action="store_true", help="no MuJoCo viewer: run as fast as possible (sim only)")
     parser.add_argument("--rerun", action="store_true", help="also watch it in Rerun, in real time (see above)")
     parser.add_argument("--save", type=Path, help="write the Rerun recording to this .rrd file")
     return parser
@@ -65,20 +91,43 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit("--episodes must be 0 or more")
     if args.seconds is not None and args.seconds <= 0:
         sys.exit("--seconds must be above 0")
-    if not args.no_viewer:
+    if args.real and not args.goal:
+        sys.exit("--real needs the goals to reach: --goal X Y Z (m), once per goal. See docs/real-arm.md.")
+    if args.real and args.no_viewer:
+        sys.exit("--no-viewer is for the sim; the real arm has no MuJoCo viewer and always runs in real time.")
+    if not args.real and not args.no_viewer:
         restart_under_mjpython(argv)
     play(args)
+
+
+def real_follower():
+    """The bare real follower as so101-teleop builds it: so101_config/arm_config.json, its calibration, and the joint
+    mapping from visualization.json; no camera. Exits with a hint when `so101-setup` has not run.
+
+    Tests replace this with a `MujocoFollower`: everything but the hardware adapter, which so101-core tests.
+    """
+    from so101.config import load_config
+    from so101.hardware.devices import make_follower_device
+    from so101.utils.paths import VIS_CONFIG_PATH
+    from so101.viz.config import VisualizationConfig
+
+    config = load_config(roles=("follower",))
+    vis = VisualizationConfig(VIS_CONFIG_PATH)  # the joint mapping between the arm's degrees and radians
+    robot, _ = make_follower_device(config, False, vis.joint_calibration)
+    return robot
 
 
 def play(args: argparse.Namespace) -> list[float]:
     """Play the run as `args` says; returns each finished goal's final distance (m)."""
     # Imported only now, after any restart under mjpython: torch, SB3 and MuJoCo take about a second.
+    import numpy as np
     from so101.safety import SafeFollower, SafetyLimits
-    from so101.sim.follower import MujocoFollower
     from so101.utils.paths import SAFETY_CONFIG_PATH, pretty
+    from so101.utils.prompts import ask_yes_no
 
-    from so101_rl.envs.reach import SCENE
     from so101_rl.policy import (
+        RETURN_STEP,
+        goal_problems,
         limit_differences,
         load_run,
         make_reach_io,
@@ -88,9 +137,9 @@ def play(args: argparse.Namespace) -> list[float]:
         run_limits,
         run_policy,
     )
-    from so101_rl.sim import install_scene
 
-    run, viewer = args.run, not args.no_viewer
+    run, real = args.run, args.real
+    viewer = not real and not args.no_viewer
     record = args.rerun or args.save is not None
     if not (run / "config.json").is_file():
         sys.exit(f"No run at {run}: it has no config.json.")
@@ -114,11 +163,37 @@ def play(args: argparse.Namespace) -> list[float]:
         )
 
     hz, seconds, success_m = settings["control_hz"], args.seconds or settings["episode_s"], settings["success_m"]
-    total = args.episodes or None
-    goals = random_goals(io, settings["goal_region"], seed=args.seed, n=total)
-    # joint_state: the sim also reports joint velocities and efforts, for the Rerun plots.
-    sim = MujocoFollower(control_hz=hz, viewer=viewer, scene=install_scene(SCENE), joint_state=record)
-    robot = SafeFollower(sim, limits, workspace=settings["workspace"])
+    if args.goal:
+        problems = goal_problems(args.goal, settings["goal_region"], io.workspace, args.min_height)
+        if problems:
+            sys.exit("Not moving: " + "\n  ".join(["some goals cannot be used:", *problems]))
+        goals = [np.array(goal, dtype=np.float64) for goal in args.goal]
+        total = len(goals)
+    else:
+        total = args.episodes or None
+        goals = random_goals(io, settings["goal_region"], seed=args.seed, n=total)
+
+    model_name = "best model" if best else "final model"
+    if real:
+        print(f"{run.name} ({model_name}) will move the REAL follower to {total} goal(s), {seconds:g} s each (m):")
+        for i, goal in enumerate(goals, start=1):
+            print(f"  {i}. [{', '.join(f'{v:.3f}' for v in goal)}]")
+        print(f"Safety limits and workspace: {pretty(SAFETY_CONFIG_PATH)}")
+        print("Keep a hand near the arm. Ctrl+C stops it; the arm then moves slowly to its rest pose.")
+        if not ask_yes_no("Move the real arm?", default=False):
+            sys.exit("Nothing moved.")
+        follower = real_follower()
+        sim = None
+    else:
+        from so101.sim.follower import MujocoFollower
+
+        from so101_rl.envs.reach import SCENE
+        from so101_rl.sim import install_scene
+
+        # joint_state: the sim also reports joint velocities and efforts, for the Rerun plots.
+        sim = follower = MujocoFollower(control_hz=hz, viewer=viewer, scene=install_scene(SCENE), joint_state=record)
+    robot = SafeFollower(follower, limits, workspace=settings["workspace"])
+
     visualizer = log = None
     if record:
         from so101.viz.rerun_arm import Visualizer
@@ -136,27 +211,27 @@ def play(args: argparse.Namespace) -> list[float]:
         log = PolicyLog(visualizer, success_m)
 
     def on_goal(i, goal) -> None:
-        sim.data.mocap_pos[sim.model.body("goal").mocapid[0]] = goal  # the viewer shows it at the next step
+        if sim is not None:
+            sim.data.mocap_pos[sim.model.body("goal").mocapid[0]] = goal  # the viewer shows it at the next step
         if log is not None:
             log.goal(i, goal)
 
     def on_step(step) -> None:
-        # On the sim's own clock: each step advances it by whole physics steps, not exactly 1/hz.
-        visualizer.log_step(step.measured, step.requested, step.sent, t=sim.data.time)
+        # In the sim on its own clock: each step advances it by whole physics steps, not exactly 1/hz. The real arm:
+        # the wall clock.
+        visualizer.log_step(step.measured, step.requested, step.sent, t=sim.data.time if sim is not None else None)
         log.step(step)
 
     def on_result(i, goal, distance) -> None:
         count = f"{i + 1}/{total}" if total else f"{i + 1}"
-        where = ", ".join(f"{v:.3f}" for v in goal)
         result = "reached" if distance < success_m else "missed"
-        print(f"goal {count} [{where}] m: {distance * 100:.1f} cm, {result}", flush=True)
+        print(f"goal {count} [{_xyz(goal)}] m: tip [{_xyz(io.ee)}] m, {distance * 100:.1f} cm, {result}", flush=True)
         if log is not None:
             log.result(i, goal, distance)
 
-    model_name = "best model" if best else "final model"
-    goals_text = f"{total} random goals" if total else "random goals until Ctrl+C"
+    goals_text = f"{total} goals" if args.goal else f"{total} random goals" if total else "random goals until Ctrl+C"
     shown = [name for name, on in (("the MuJoCo viewer", viewer), ("Rerun", args.rerun)) if on]
-    where = f"in {' and '.join(shown)}" if shown else "without a viewer"
+    where = "on the real arm" if real else f"in {' and '.join(shown)}" if shown else "without a viewer"
     print(f"Playing {run.name} ({model_name}): {goals_text}, {seconds:g} s each, {where}. Ctrl+C to stop.", flush=True)
     try:
         distances = run_policy(
@@ -166,10 +241,11 @@ def play(args: argparse.Namespace) -> list[float]:
             goals,
             hz,
             seconds,
-            realtime=viewer or args.rerun,  # watched: real time. Otherwise as fast as the sim goes.
+            realtime=real or viewer or args.rerun,  # watched or real: real time. Otherwise as fast as the sim goes.
             on_goal=on_goal,
             on_result=on_result,
             on_step=on_step if record else None,
+            return_step=RETURN_STEP,
         )
     finally:
         if visualizer is not None:
@@ -184,6 +260,10 @@ def play(args: argparse.Namespace) -> list[float]:
             f"{sum(distances) / len(distances) * 100:.1f} cm, max {max(distances) * 100:.1f} cm."
         )
     return distances
+
+
+def _xyz(point) -> str:
+    return ", ".join(f"{v:.3f}" for v in point)
 
 
 if __name__ == "__main__":

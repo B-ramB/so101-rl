@@ -12,6 +12,9 @@ runs in the sim, and the one the real arm will run (#6).
     io = make_reach_io(settings, limits)
     robot = SafeFollower(MujocoFollower(scene=install_scene(SCENE)), limits, workspace=settings["workspace"])
     distances = run_policy(robot, model, io, random_goals(io, settings["goal_region"], n=10), 30, 4.0)
+
+Goals you choose yourself (`so101-rl-play --goal`) are checked first: `goal_problems` lists the ones outside the region
+the run trained on or outside the workspace.
 """
 
 import contextlib
@@ -21,7 +24,7 @@ import math
 import signal
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, Protocol
@@ -34,10 +37,13 @@ from so101.safety import SafeFollower, SafetyLimits, Workspace
 from stable_baselines3.common.base_class import BaseAlgorithm
 
 from so101_rl.envs.reach import REACH_GOAL_REGION, ReachEnv, ReachIO, sample_goal
-from so101_rl.sim import Kinematics
+from so101_rl.sim import SUFFIX, Kinematics
 from so101_rl.training import ALGOS, load_config, make_env, make_env_kwargs
 
 REACH_ENV = "So101Reach-v0"
+RETURN_STEP = 0.03  # rad per command for the slow move to the rest pose at the end (`run_policy(return_step=...)`)
+RETURN_TOLERANCE = 0.05  # rad: every joint this close to the pose counts as there (as SafeFollower.rest)
+RETURN_SETTLE_S = 1.0  # after the ramp, wait at most this long for the arm to get there
 # s: a SIGINT this soon after the last one is the same Ctrl+C. `uv run` forwards the terminal's SIGINT to the command,
 # which already got it from the terminal, so one Ctrl+C arrives twice (uv 0.13), a few ms apart.
 SAME_CTRL_C_S = 0.5
@@ -150,6 +156,46 @@ def random_goals(
         yield sample_goal(rng, io.kinematics, io.limits, goal_region, io.arm)
 
 
+def goal_problems(
+    goals: Iterable[Sequence[float]], goal_region: Workspace, workspace: Workspace, min_height: float | None = None
+) -> list[str]:
+    """What is wrong with goals chosen by hand, one line per problem; [] when every goal may be used.
+
+    A goal must be three finite numbers (m, base frame), inside `goal_region` (where the run's goals came from in
+    training, `reach_settings(config)["goal_region"]`) and inside `workspace` (the one SafeFollower enforces).
+    min_height: the lowest goal z (m); it can only raise the region's `z_min`, never lower it.
+    """
+    region = goal_region.tightened(Workspace(z_min=min_height)) if min_height is not None else goal_region
+    problems = []
+    for i, goal in enumerate(goals, start=1):
+        try:
+            point = np.asarray(goal, dtype=np.float64)
+        except (TypeError, ValueError):
+            point = None
+        if point is None or point.shape != (3,) or not np.all(np.isfinite(point)):
+            problems.append(f"goal {i}: expected three finite numbers x y z in metres, got {goal!r}")
+            continue
+        where = ", ".join(f"{v:.3f}" for v in point)
+        for name, bounds in (("the goal region the run trained on", region), ("the workspace", workspace)):
+            reasons = _outside(point, bounds)
+            if reasons:
+                problems.append(f"goal {i} [{where}] m is outside {name}: {', '.join(reasons)}")
+    return problems
+
+
+def _outside(point: np.ndarray, workspace: Workspace) -> list[str]:
+    """The bounds of `workspace` that `point` breaks, e.g. `["z 0.020 < 0.05"]`."""
+    x, y, z = (float(v) for v in point)
+    reasons = []
+    for axis, value in (("x", x), ("y", y), ("z", z), ("r", math.hypot(x, y))):
+        lower, upper = getattr(workspace, f"{axis}_min"), getattr(workspace, f"{axis}_max")
+        if lower is not None and value < lower:
+            reasons.append(f"{axis} {value:.3f} < {lower:g}")
+        if upper is not None and value > upper:
+            reasons.append(f"{axis} {value:.3f} > {upper:g}")
+    return reasons
+
+
 def run_policy(
     follower: Follower,
     model: Policy,
@@ -162,6 +208,7 @@ def run_policy(
     on_goal: Callable[[int, np.ndarray], None] | None = None,
     on_result: Callable[[int, np.ndarray, float], None] | None = None,
     on_step: Callable[[PolicyStep], None] | None = None,
+    return_step: float | None = None,
 ) -> list[float]:
     """Connect `follower`, move the gripper tip to each goal in turn with `model`, then disconnect it.
 
@@ -176,25 +223,31 @@ def run_policy(
         follower allows (the sim without a viewer).
     on_goal(i, goal): called before goal i, e.g. to move the sim's goal marker. on_result(i, goal, distance): after it.
     on_step(PolicyStep): after every step, e.g. to plot what the policy asked for against what the arm did.
+    return_step: at the end, first move the arm slowly to its rest pose (`limits.rest_pose` of a `SafeFollower`; the
+        pose it started in when there is none): every joint target changes by at most `return_step` rad per command,
+        at `control_hz` (`move_slowly`). None leaves the end to `SafeFollower.disconnect`, which moves at `max_step`.
 
-    Ctrl+C ends the loop as running out of goals does: a `SafeFollower` moves to its rest pose before disconnecting
-    (Ctrl+C again skips that). Errors are raised after disconnecting.
+    Ctrl+C ends the loop as running out of goals does: the arm still moves to its rest pose before disconnecting.
+    Ctrl+C again skips that move, and the torque goes off where the arm is. Errors are raised after disconnecting.
     """
     with one_interrupt_per_ctrl_c():
         hooks = (on_goal, on_result, on_step)
-        return _run_policy(follower, model, io, goals, control_hz, seconds_per_goal, realtime, *hooks)
+        return _run_policy(follower, model, io, goals, control_hz, seconds_per_goal, realtime, *hooks, return_step)
 
 
 def _run_policy(
-    follower, model, io, goals, control_hz, seconds_per_goal, realtime, on_goal, on_result, on_step
+    follower, model, io, goals, control_hz, seconds_per_goal, realtime, on_goal, on_result, on_step, return_step
 ) -> list[float]:
     steps = max(1, round(seconds_per_goal * control_hz))
     period = 1.0 / control_hz
     distances: list[float] = []
     count = 0  # steps over all goals
+    start_pose: dict[str, float] | None = None
     try:
         follower.connect()
-        io.reset(follower.get_observation())
+        first = follower.get_observation()
+        start_pose = {joint: float(first[f"{joint}{SUFFIX}"]) for joint in JOINTS}
+        io.reset(first)
         for i, goal in enumerate(goals):
             goal = np.asarray(goal, dtype=np.float64)
             if on_goal is not None:
@@ -220,8 +273,69 @@ def _run_policy(
     except KeyboardInterrupt:
         print("\nStopped.")
     finally:
-        _disconnect(follower)
+        returned = None
+        if return_step is not None and start_pose is not None and follower.is_connected:
+            returned = _return_slowly(follower, io, start_pose, return_step, control_hz, realtime)
+        # "there": SafeFollower's own rest move finds the arm at its rest pose and ends at once, so it goes unannounced.
+        _disconnect(follower, rest=returned != "skipped", announce=returned != "there")
     return distances
+
+
+def move_slowly(
+    follower: Follower,
+    start: Mapping[str, float],
+    pose: Mapping[str, float],
+    control_hz: float,
+    step: float = RETURN_STEP,
+    realtime: bool = True,
+) -> bool:
+    """Move every joint in `pose` ({joint: rad}) from `start` (the last targets sent) to `pose` in a straight line in
+    joint space, all joints arriving together, each target changing by at most `step` rad per command. Then wait up to
+    `RETURN_SETTLE_S` for the measured joints to be within `RETURN_TOLERANCE`. Returns True when the arm got there.
+
+    Through a `SafeFollower` every command still gets its clamp, step limit and workspace hold: a held move does not
+    get there, and returns False. `realtime` paces the commands at `control_hz`.
+    """
+    if step <= 0:
+        raise ValueError(f"step must be above 0, got {step}")
+    joints = list(pose)
+    begin = np.array([float(start[joint]) for joint in joints])
+    end = np.array([float(pose[joint]) for joint in joints])
+    ramp = max(1, math.ceil(float(np.max(np.abs(end - begin))) / step))
+    period = 1.0 / control_hz
+    for i in range(1, ramp + max(1, round(RETURN_SETTLE_S * control_hz)) + 1):
+        started = time.perf_counter()
+        targets = begin + (end - begin) * min(i, ramp) / ramp
+        follower.send_action({f"{joint}{SUFFIX}": float(value) for joint, value in zip(joints, targets, strict=True)})
+        if i >= ramp:
+            measured = follower.get_observation()
+            if all(abs(float(measured[f"{joint}{SUFFIX}"]) - pose[joint]) <= RETURN_TOLERANCE for joint in joints):
+                return True
+        if realtime:
+            time.sleep(max(period - (time.perf_counter() - started), 0.0))
+    return False
+
+
+def _return_slowly(follower, io, start_pose, step, control_hz, realtime) -> str:
+    """`move_slowly` to the rest pose (or `start_pose`) at the end of `run_policy`: "there", "failed", or "skipped"
+    (Ctrl+C, which skips every further move)."""
+    rest_pose = follower.limits.rest_pose if isinstance(follower, SafeFollower) else None
+    pose = rest_pose if rest_pose is not None else start_pose
+    print(
+        f"Moving the arm slowly to its {'rest' if rest_pose is not None else 'start'} pose (Ctrl+C to skip)...",
+        flush=True,
+    )
+    start = io.pose() if io.targets is not None else start_pose  # the last targets sent
+    try:
+        if move_slowly(follower, start, pose, control_hz, step, realtime):
+            return "there"
+        print("The arm did not quite get there.", flush=True)
+    except KeyboardInterrupt:
+        print("Skipped the move; turning the torque off where the arm is.")
+        return "skipped"
+    except Exception as e:  # noqa: BLE001 - disconnecting matters more than the reason
+        print(f"Could not move the arm slowly ({type(e).__name__}: {e}).", flush=True)
+    return "failed"
 
 
 @contextlib.contextmanager
@@ -251,12 +365,16 @@ def one_interrupt_per_ctrl_c() -> Iterator[None]:
         signal.signal(signal.SIGINT, previous)
 
 
-def _disconnect(follower: Follower) -> None:
-    """Disconnect; a `SafeFollower` moves to its rest pose first, which Ctrl+C skips."""
+def _disconnect(follower: Follower, rest: bool = True, announce: bool = True) -> None:
+    """Disconnect; a `SafeFollower` moves to its rest pose first (unless `rest` is False), which Ctrl+C skips."""
     if not follower.is_connected:
         return
-    if isinstance(follower, SafeFollower) and follower.limits.rest_pose is not None:
-        print("Moving the arm to its rest pose (Ctrl+C to skip)...", flush=True)
+    if isinstance(follower, SafeFollower):
+        if not rest:
+            follower.disconnect(rest=False)
+            return
+        if announce and follower.limits.rest_pose is not None:
+            print("Moving the arm to its rest pose (Ctrl+C to skip)...", flush=True)
     try:
         follower.disconnect()
     except KeyboardInterrupt:  # SafeFollower.disconnect still disconnects the robot when its rest move is cut short

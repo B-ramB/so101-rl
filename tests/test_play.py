@@ -1,4 +1,5 @@
-"""so101_rl.policy and so101-rl-play: ReachIO from a run, the policy loop on any follower, the command.
+"""so101_rl.policy and so101-rl-play: ReachIO from a run, the policy loop on any follower, the command, and its
+--real path with a MujocoFollower in place of the real one (#6).
 
 Sim tests need the URDFs (skipped otherwise). conftest.py points SO101_HOME at a temp dir, so safety.json there holds
 the package defaults. `test_a_trained_policy_reaches_its_goals` plays a finished run from this repo's runs/ (git-ignored,
@@ -6,6 +7,7 @@ so skipped without one, e.g. in CI).
 """
 
 import collections
+import itertools
 import json
 import os
 import signal
@@ -26,10 +28,13 @@ from so101_rl import policy
 from so101_rl.cli import play as cli
 from so101_rl.envs.reach import EE, REACH_GOAL_REGION, SCENE
 from so101_rl.policy import (
+    RETURN_STEP,
     PolicyStep,
+    goal_problems,
     limit_differences,
     load_run,
     make_reach_io,
+    move_slowly,
     random_goals,
     reach_settings,
     run_policy,
@@ -137,6 +142,57 @@ def test_reach_settings_reject(config, match):
 def test_cli_rejects_bad_numbers(args, match):
     with pytest.raises(SystemExit, match=match):
         cli.main(["runs/x", "--no-viewer", *args])
+
+
+GOOD_GOAL = [0.25, 0.0, 0.15]
+
+
+def test_goal_problems_accept_goals_inside_the_region_and_the_workspace():
+    assert goal_problems([GOOD_GOAL, [0.12, 0.1, 0.05]], REACH_GOAL_REGION, Workspace(z_min=0.01), 0.05) == []
+
+
+@pytest.mark.parametrize(
+    ("goal", "match"),
+    [
+        ([0.02, 0.2, 0.15], "x 0.020 < 0.05"),  # behind the region's front
+        ([0.25, 0.0, 0.04], "z 0.040 < 0.05"),  # below --min-height
+        ([0.08, 0.05, 0.2], "r 0.094 < 0.12"),  # at the base column
+        ([0.4, 0.25, 0.1], "r 0.472 > 0.45"),  # out of reach
+        ([0.25, 0.0, float("nan")], "three finite numbers"),
+        ([0.25, 0.0], "three finite numbers"),
+    ],
+)
+def test_goal_problems_reject_unsafe_goals(goal, match):
+    [problem] = goal_problems([GOOD_GOAL, goal], REACH_GOAL_REGION, Workspace(), 0.05)
+    assert problem.startswith("goal 2") and match in problem
+
+
+def test_goal_problems_check_the_workspace_and_min_height():
+    workspace = Workspace(y_max=0.1)
+    [problem] = goal_problems([[0.25, 0.15, 0.15]], REACH_GOAL_REGION, workspace)
+    assert "outside the workspace: y 0.150 > 0.1" in problem
+    [problem] = goal_problems([[0.25, 0.0, 0.08]], REACH_GOAL_REGION, Workspace(), min_height=0.1)
+    assert "outside the goal region the run trained on: z 0.080 < 0.1" in problem
+    # --min-height cannot lower the region the run trained on
+    assert goal_problems([[0.25, 0.0, 0.04]], REACH_GOAL_REGION, Workspace(), min_height=0.0) != []
+
+
+@pytest.mark.parametrize(
+    ("args", "match"),
+    [
+        (["--real"], "--real needs the goals"),
+        (["--real", "--goal", "0.25", "0", "0.15", "--no-viewer"], "--no-viewer is for the sim"),
+    ],
+)
+def test_cli_rejects_bad_real_arguments(args, match):
+    with pytest.raises(SystemExit, match=match):
+        cli.main(["runs/x", *args])
+
+
+def test_cli_sim_and_real_exclude_each_other(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["runs/x", "--sim", "--real", "--goal", "0.25", "0", "0.15"])
+    assert "not allowed with argument" in capsys.readouterr().err
 
 
 def test_cli_reports_a_missing_run(tmp_path):
@@ -417,3 +473,175 @@ def test_cli_warns_when_safety_json_differs_from_the_run(urdf, tmp_path, monkeyp
     err = capsys.readouterr().err
     assert "has other limits than other-limits trained with" in err
     assert "workspace.z_min: 0.02 -> 0.01" in err
+
+
+# --- the slow move at the end, and --real (#6) ----------------------------------------------------------------------
+
+
+class Recording(MujocoFollower):
+    """A MujocoFollower that keeps every action sent and the joints it had when it was disconnected."""
+
+    def __init__(self, **kwargs):
+        super().__init__(scene=install_scene(SCENE), **kwargs)
+        self.sent: list[dict[str, float]] = []
+        self.final: dict[str, float] | None = None
+
+    def send_action(self, action):
+        sent = super().send_action(action)
+        self.sent.append(dict(sent))
+        return sent
+
+    def disconnect(self):
+        self.final = {joint: float(self.get_observation()[f"{joint}.pos"]) for joint in JOINTS}
+        super().disconnect()
+
+
+def max_change(sent: list[dict[str, float]]) -> float:
+    """The largest change of any joint target between two commands."""
+    return max(abs(after[k] - before[k]) for before, after in itertools.pairwise(sent) for k in after if k in before)
+
+
+@pytest.mark.sim
+def test_move_slowly_ramps_every_joint_together_and_gets_there(urdf):
+    robot = Recording()
+    robot.connect()
+    try:
+        obs = robot.get_observation()
+        start = {joint: float(obs[f"{joint}.pos"]) for joint in JOINTS}
+        pose = start | {"shoulder_pan": start["shoulder_pan"] + 0.6, "elbow_flex": start["elbow_flex"] - 0.3}
+        assert move_slowly(robot, start, pose, 30, step=0.03, realtime=False)
+    finally:
+        robot.disconnect()
+    ramp = robot.sent[:20]  # 0.6 rad in steps of 0.03
+    assert ramp[-1]["shoulder_pan.pos"] == pytest.approx(pose["shoulder_pan"])
+    assert ramp[-1]["elbow_flex.pos"] == pytest.approx(pose["elbow_flex"])  # arrives together with the pan
+    assert ramp[9]["elbow_flex.pos"] == pytest.approx(start["elbow_flex"] - 0.15)
+    assert max_change([{f"{j}.pos": v for j, v in start.items()}, *robot.sent]) <= 0.03 + 1e-9
+    assert all(abs(robot.final[j] - pose[j]) <= 0.05 for j in JOINTS)
+
+
+@pytest.mark.sim
+def test_move_slowly_returns_false_when_held(urdf, limits):
+    """Through SafeFollower a move out of the workspace is held: it never gets there."""
+    robot = SafeFollower(Recording(), replace(limits, workspace=Workspace(z_min=0.01)))
+    robot.connect()
+    try:
+        obs = robot.get_observation()
+        start = {joint: float(obs[f"{joint}.pos"]) for joint in JOINTS}
+        into_the_table = start | {"shoulder_lift": 1.5, "elbow_flex": -1.0}
+        assert not move_slowly(robot, start, into_the_table, 30, realtime=False)
+    finally:
+        robot.disconnect(rest=False)
+
+
+@pytest.mark.sim
+def test_run_policy_returns_slowly_to_the_rest_pose(urdf, capsys):
+    limits = SafetyLimits.load()
+    assert limits.rest_pose is not None
+    sim = Recording()
+    robot = SafeFollower(sim, limits)
+    io = make_reach_io(reach_settings(REACH_CONFIG), limits)
+    run_policy(robot, RandomPolicy(), io, random_goals(io, seed=0, n=1), 30, 0.5, False, return_step=RETURN_STEP)
+    assert not robot.is_connected
+    assert all(abs(sim.final[j] - limits.rest_pose[j]) <= 0.05 for j in JOINTS)
+    after_policy = sim.sent[15 - 1 :]  # from the policy's last command on: the slow move
+    assert max_change(after_policy) <= RETURN_STEP + 1e-9
+    out = capsys.readouterr().out
+    assert "Moving the arm slowly to its rest pose" in out
+    assert "Moving the arm to its rest pose" not in out  # SafeFollower's own rest move had nothing left to do
+
+
+@pytest.mark.sim
+def test_run_policy_returns_to_the_start_pose_without_a_rest_pose(urdf, limits, capsys):
+    sim = Recording()
+    robot = SafeFollower(sim, limits)
+    io = make_reach_io(reach_settings(REACH_CONFIG), limits)
+    run_policy(robot, RandomPolicy(), io, random_goals(io, seed=0, n=1), 30, 0.5, False, return_step=RETURN_STEP)
+    start = sim.sent[0]  # SafeFollower starts from the measured joints, and the first step moves at most 0.05 rad
+    assert all(abs(sim.final[j] - start[f"{j}.pos"]) <= 0.1 for j in JOINTS)
+    assert "Moving the arm slowly to its start pose" in capsys.readouterr().out
+
+
+@pytest.mark.sim
+def test_ctrl_c_during_the_slow_move_turns_the_torque_off_where_the_arm_is(urdf, monkeypatch, capsys):
+    """A Ctrl+C during the slow move skips it, and SafeFollower's own rest move too."""
+    monkeypatch.setattr(policy, "move_slowly", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt))
+    rested = []
+
+    class NoRest(SafeFollower):
+        def rest(self, *args, **kwargs):
+            rested.append(True)
+            return super().rest(*args, **kwargs)
+
+    robot = NoRest(Recording(), SafetyLimits.load())
+    io = make_reach_io(reach_settings(REACH_CONFIG), robot.limits)
+    run_policy(robot, RandomPolicy(), io, random_goals(io, seed=0, n=1), 30, 0.2, False, return_step=RETURN_STEP)
+    assert not robot.is_connected
+    assert rested == []
+    assert "Skipped the move; turning the torque off" in capsys.readouterr().out
+
+
+REAL_GOALS = [[0.25, 0.0, 0.15], [0.2, 0.1, 0.12], [0.22, -0.1, 0.2]]
+
+
+def goal_args(goals=REAL_GOALS) -> list[str]:
+    return [arg for goal in goals for arg in ("--goal", *map(str, goal))]
+
+
+@pytest.mark.sim
+def test_cli_real_runs_end_to_end_on_a_stand_in_follower(urdf, tmp_path, monkeypatch, capsys):
+    """--real with a MujocoFollower in place of RealFollower: the goals, the question, the run, the slow return."""
+    run = untrained_run(tmp_path / "untrained", SafetyLimits.load())
+    sims = []
+
+    def stand_in():
+        sims.append(Recording())
+        return sims[-1]
+
+    questions = []
+    monkeypatch.setattr(cli, "real_follower", stand_in)
+    monkeypatch.setattr("builtins.input", lambda question: questions.append(question) or "y")
+    monkeypatch.setattr(policy.time, "sleep", lambda s: None)  # the real arm runs in real time; this stand-in needn't
+
+    distances = cli.main([str(run), "--real", "--seconds", "0.3", *goal_args()])
+    out = capsys.readouterr().out
+    assert "will move the REAL follower to 3 goal(s)" in out
+    assert "1. [0.250, 0.000, 0.150]" in out and "safety.json" in out
+    assert questions == ["Move the real arm? [y/N] "]
+    assert "on the real arm" in out
+    for i, goal in enumerate(REAL_GOALS, start=1):
+        assert f"goal {i}/3 [{', '.join(f'{v:.3f}' for v in goal)}] m: tip [" in out
+    assert "Moving the arm slowly to its rest pose" in out
+    assert "3 goals:" in out
+    [sim] = sims
+    rest = SafetyLimits.load().rest_pose
+    assert all(abs(sim.final[j] - rest[j]) <= 0.05 for j in JOINTS)
+    assert distances is None  # main returns nothing; play returns the distances
+
+
+@pytest.mark.sim
+def test_cli_real_moves_nothing_unless_confirmed(urdf, tmp_path, monkeypatch, capsys):
+    run = untrained_run(tmp_path / "untrained", SafetyLimits.load())
+    monkeypatch.setattr(cli, "real_follower", lambda: pytest.fail("connected to the arm"))
+    monkeypatch.setattr("builtins.input", lambda question: "")  # Enter: the default is no
+    with pytest.raises(SystemExit, match="Nothing moved"):
+        cli.main([str(run), "--real", *goal_args()])
+
+
+@pytest.mark.sim
+def test_cli_real_checks_the_goals_before_asking(urdf, tmp_path, monkeypatch):
+    run = untrained_run(tmp_path / "untrained", SafetyLimits.load())
+    monkeypatch.setattr(cli, "real_follower", lambda: pytest.fail("connected to the arm"))
+    monkeypatch.setattr("builtins.input", lambda question: pytest.fail("asked"))
+    with pytest.raises(SystemExit, match=r"Not moving(.|\n)*goal 2 \[0.250, 0.000, 0.020\] m(.|\n)*z 0.020 < 0.05"):
+        cli.main([str(run), "--real", *goal_args([[0.25, 0.0, 0.15], [0.25, 0.0, 0.02]])])
+
+
+@pytest.mark.sim
+def test_cli_sim_plays_the_same_goals(urdf, tmp_path, monkeypatch, capsys):
+    run = untrained_run(tmp_path / "untrained", SafetyLimits.load())
+    monkeypatch.setattr(cli, "real_follower", lambda: pytest.fail("connected to the arm"))
+    cli.main([str(run), "--sim", "--no-viewer", "--seconds", "0.3", "-n", "7", *goal_args()])
+    out = capsys.readouterr().out
+    assert "3 goals, 0.3 s each, without a viewer" in out  # --goal replaces -n
+    assert "goal 3/3 [0.220, -0.100, 0.200] m: tip [" in out

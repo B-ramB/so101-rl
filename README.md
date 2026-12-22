@@ -12,6 +12,7 @@ and [Gymnasium](https://gymnasium.farama.org).
 | `uv run rerun runs/<name>/rerun.rrd` | Review a run: curves, and the policy reaching the same goals after every evaluation |
 | `uv run so101-rl-compare runs/<a> runs/<b> ...` | Compare runs in Rerun: curves overlaid, a table of what differs, the policies side by side |
 | `uv run so101-rl-play runs/<name>` | Watch a trained policy reach random goals in the MuJoCo viewer, through `SafeFollower` as on the real arm ([docs/play.md](docs/play.md)) |
+| `uv run so101-rl-play runs/<name> --real --goal X Y Z ...` | Run the policy on the real follower, to goals you choose ([docs/real-arm.md](docs/real-arm.md)) |
 | `uv run so101-rl-eval runs/<name> ...` | Benchmark trained policies on 100 held-out episodes: success with a 95 % interval, distance, smoothness, safety ([docs/evaluation.md](docs/evaluation.md)) |
 
 ## Install
