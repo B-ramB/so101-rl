@@ -27,9 +27,12 @@ success rate: see [evaluation.md](evaluation.md). `--benchmark 0` skips that.
 | `--env-kwargs` | `{}` | env parameters as JSON, e.g. `'{"action_cost": 0.05}'` (see [reach.md](reach.md#parameters)). `workspace` and `goal_region` take a dict of bounds: `'{"workspace": {"z_min": 0.05}}'` |
 | `--algo-kwargs` | `{}` | SB3 algorithm parameters as JSON, e.g. `'{"learning_rate": 0.001, "batch_size": 512}'`. `"action_noise": 0.1` adds Gaussian action noise with that sigma (SAC, TD3) |
 | `--name` | `<env>-<algo>-s<seed>-<date>-<time>` | the run folder |
+| `--tag` | none | a tag for the registry, repeat for more ([runs.md](runs.md#tags-and-notes)) |
+| `--notes` | none | why this run exists |
 | `--seed` | 0 | seeds the algorithm and the envs; the eval env uses seed + 10 000 |
 | `--device` | `auto` | torch device: `auto` (CUDA if available, else CPU), `cpu`, `cuda`, `mps` |
 | `--eval-every` | 10 000 | env steps between evaluations (10 deterministic episodes each) |
+| `--eval-episodes` | 10 | deterministic episodes per evaluation |
 | `--runs-dir` | `runs/` | where run folders go |
 | `--view` | off | open the Rerun viewer and watch the run live ([visualization.md](visualization.md)) |
 | `--no-rerun` | off | don't write `rerun.rrd` |
@@ -47,16 +50,18 @@ to every env, so all of them (and `config.json`) use the same limits. `render_mo
 runs/<name>/
 ├── model.zip                  the policy at the end (also after Ctrl+C)
 ├── best/best_model.zip        the best policy by mean eval reward
-├── config.json                what was trained, with what, and the result (below)
+├── config.json                what was trained, with what, why (tags, notes), its status and the result (below)
 ├── progress.csv               every logged metric
 ├── tb/                        TensorBoard events
 ├── eval/evaluations.npz       every evaluation: rewards, lengths, successes
 ├── eval/benchmark_<which>.*   the held-out benchmark of the best or final model: per episode (.csv), summary (.json)
 ├── monitor/<rank>.monitor.csv every training episode: reward, length, is_success, final distance
+├── validation/               records of so101-rl-play --goal runs: sim_<date>.json, real_<date>.json (runs.md)
+├── train.log, sweep.yaml      runs of a sweep: the training output and the sweep file (runs.md)
 └── rerun.rrd                  the Rerun recording: curves and fixed-seed rollouts (`uv run rerun runs/<name>/rerun.rrd`)
 ```
 
-To review runs in Rerun (one run, or several compared side by side), see [visualization.md](visualization.md).
+To list all runs with their status, benchmark and real-arm result, see [runs.md](runs.md). To review runs in Rerun (one run, or several compared side by side), see [visualization.md](visualization.md).
 
 `config.json` holds the env id and env kwargs, the algo and algo kwargs, seed, `n_envs`, steps, the eval settings,
 the device, the **safety limits used**, package versions, the git commits of so101-rl and so101-core (`-dirty` with

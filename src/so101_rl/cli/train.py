@@ -7,6 +7,7 @@ Run with:
     uv run so101-rl-train --seed 1 --env-kwargs '{"action_cost": 0.05}' --algo-kwargs '{"learning_rate": 1e-3}'
     uv run so101-rl-train --view                            # watch it learn in the Rerun viewer
     uv run so101-rl-train --benchmark 0                     # skip the benchmark at the end (default: 100 episodes)
+    uv run so101-rl-train --tag baseline --notes "the 300k reference"   # why it exists, for so101-rl-runs
     uv run rerun runs/<name>/rerun.rrd                      # review a run later (docs/visualization.md)
     uv run tensorboard --logdir runs                        # the curves in TensorBoard
 
@@ -23,7 +24,8 @@ from so101.safety import SafetyLimits
 from so101.utils.paths import pretty
 
 from so101_rl.policy import one_interrupt_per_ctrl_c
-from so101_rl.training import ALGOS, DEFAULT_N_ENVS, RunConfig, default_runs_dir, load_config, train
+from so101_rl.runs import load_config
+from so101_rl.training import ALGOS, DEFAULT_N_ENVS, RunConfig, default_runs_dir, train
 from so101_rl.viz.training import RRD_NAME, RerunTraining
 
 
@@ -77,6 +79,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=defaults["eval_every"].default,
         help="env steps between evaluations (default: %(default)s)",
     )
+    parser.add_argument(
+        "--eval-episodes",
+        type=int,
+        default=defaults["eval_episodes"].default,
+        help="deterministic episodes per evaluation (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--tag", action="append", default=[], dest="tags", help="a tag for so101-rl-runs (repeat for more)"
+    )
+    parser.add_argument("--notes", default="", help="why this run exists, for so101-rl-runs")
     parser.add_argument("--runs-dir", type=Path, help="where run folders go (default: runs/ in this project)")
     parser.add_argument("--view", action="store_true", help="open the Rerun viewer and watch the run live")
     parser.add_argument("--no-rerun", action="store_true", help=f"don't record the run for Rerun ({RRD_NAME})")
@@ -108,7 +120,10 @@ def main(argv: list[str] | None = None) -> None:
             algo_kwargs=args.algo_kwargs,
             device=args.device,
             eval_every=args.eval_every,
+            eval_episodes=args.eval_episodes,
             name=args.name,
+            tags=args.tags,
+            notes=args.notes,
         )
     except ValueError as e:
         sys.exit(str(e))

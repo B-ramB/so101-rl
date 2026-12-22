@@ -645,3 +645,123 @@ def test_cli_sim_plays_the_same_goals(urdf, tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "3 goals, 0.3 s each, without a viewer" in out  # --goal replaces -n
     assert "goal 3/3 [0.220, -0.100, 0.200] m: tip [" in out
+
+
+# --- validation records (#19) -------------------------------------------------------------------------------------
+
+
+def test_recorder_counts_what_safefollower_changed():
+    from so101_rl.validation import ValidationRecorder
+
+    class Robot:
+        last_held = False
+
+    robot = Robot()
+    recorder = ValidationRecorder(robot, success_m=0.02)
+
+    def step(requested, sent, held=False):
+        robot.last_held = held
+        recorder.step(PolicyStep(0, 0, np.zeros(3), np.zeros(5), requested, sent, {}, np.zeros(19), 0.0))
+
+    step({"a.pos": 0.1}, {"a.pos": 0.1})
+    step({"a.pos": 0.2}, {"a.pos": 0.17})  # clamped
+    step({"a.pos": 0.3}, {"a.pos": 0.17}, held=True)
+    recorder.result(0, [0.25, 0.0, 0.15], 0.015, [0.24, 0.0, 0.15])
+    step({"a.pos": 0.1}, {"a.pos": 0.1})
+    recorder.result(1, [0.2, 0.1, 0.12], 0.03, [0.2, 0.1, 0.15])
+    first, second = recorder.goals
+    assert first["safety"] == {"changed_steps": 2, "held_steps": 1} and first["steps"] == 3
+    assert second["safety"] == {"changed_steps": 0, "held_steps": 0} and second["steps"] == 1
+    assert (first["reached"], second["reached"]) == (True, False)
+    summary = recorder.summary()
+    assert summary["goals"] == 2 and summary["reached"] == 1 and summary["success"] == 0.5
+    assert summary["mean_distance_m"] == pytest.approx(0.0225) and summary["mean_ruler_cm"] is None
+
+
+def test_recorder_writes_nothing_without_a_finished_goal(tmp_path):
+    from so101_rl.validation import ValidationRecorder
+
+    assert (
+        ValidationRecorder(None, 0.02).write(
+            tmp_path, "sim", model_file=tmp_path / "model.zip", planned=3, safety={}, settings={}
+        )
+        is None
+    )
+    assert not (tmp_path / "validation").exists()
+
+
+def test_cli_measure_is_for_the_real_arm():
+    with pytest.raises(SystemExit, match="--measure is for the real arm"):
+        cli.main(["runs/x", "--goal", "0.25", "0", "0.15", "--measure"])
+
+
+def answers(*replies):
+    """An input() that gives these replies in turn and records the questions."""
+    replies = list(replies)
+    asked = []
+
+    def ask(question):
+        asked.append(question)
+        return replies.pop(0)
+
+    ask.asked = asked
+    return ask
+
+
+@pytest.mark.sim
+def test_cli_real_writes_a_validation_record(urdf, tmp_path, monkeypatch, capsys):
+    """The record of a --real run (a MujocoFollower standing in), with ruler measurements; the run is real-tested."""
+    from so101_rl.runs import read_run
+
+    run = untrained_run(tmp_path / "untrained", SafetyLimits.load())
+    monkeypatch.setattr(cli, "real_follower", lambda: Recording())
+    ask = answers("y", "1.5", "", "abc", "2,5")  # confirm; goal 1: 1.5 cm; goal 2: skipped; goal 3: retried, 2.5
+    monkeypatch.setattr("builtins.input", ask)
+    monkeypatch.setattr(policy.time, "sleep", lambda s: None)
+
+    cli.main([str(run), "--real", "--measure", "--seconds", "0.3", *goal_args()])
+    out = capsys.readouterr().out
+    assert len(ask.asked) == 5 and "ruler, tip to goal [0.250, 0.000, 0.150] in cm" in ask.asked[1]
+    [path] = (run / "validation").glob("real_*.json")
+    assert "Recorded " in out and path.name in out
+    record = json.loads(path.read_text())
+    assert record["kind"] == "real" and record["run"] == "untrained" and record["model"] == "model.zip"
+    assert len(record["model_sha256"]) == 64
+    assert record["planned_goals"] == 3 and record["interrupted"] is False
+    assert [g["goal"] for g in record["goals"]] == REAL_GOALS
+    assert [g["ruler_cm"] for g in record["goals"]] == [1.5, None, 2.5]
+    for goal in record["goals"]:
+        assert len(goal["tip"]) == 3 and goal["distance_m"] == pytest.approx(
+            np.linalg.norm(np.subtract(goal["goal"], goal["tip"])), abs=1e-9
+        )
+        assert goal["steps"] == 9 and set(goal["safety"]) == {"changed_steps", "held_steps"}
+    summary = record["summary"]
+    assert summary["goals"] == 3 and summary["measured"] == 2 and summary["mean_ruler_cm"] == 2.0
+    assert record["settings"] == {"control_hz": 30, "seconds_per_goal": 0.3, "success_m": 0.02}
+    assert record["safety"]["path"].endswith("safety.json") and len(record["safety"]["sha256"]) == 64
+    assert record["safety"]["limits"]["workspace"]["z_min"] == 0.01
+    # conftest's SO101_HOME has no arm_config.json: the calibration is unknown, not an error
+    assert record["hardware"]["calibration"] is None and record["hardware"]["joint_mapping"]["path"]
+    assert set(record["git"]) == {"so101-rl", "so101-core"}
+
+    row = read_run(run)
+    assert row["status"] == "real-tested"
+    assert row["real"]["goals"] == 3 and row["real"]["mean_ruler_cm"] == 2.0
+    assert json.loads((run / "config.json").read_text())["status"] == "real-tested"
+
+
+@pytest.mark.sim
+def test_cli_sim_goals_write_a_sim_record(urdf, tmp_path, monkeypatch, capsys):
+    from so101_rl.runs import read_run
+
+    run = untrained_run(tmp_path / "untrained", SafetyLimits.load())
+    cli.main([str(run), "--sim", "--no-viewer", "--seconds", "0.3", *goal_args()])
+    [path] = (run / "validation").glob("sim_*.json")
+    record = json.loads(path.read_text())
+    assert record["kind"] == "sim" and record["hardware"] is None
+    assert [g["goal"] for g in record["goals"]] == REAL_GOALS  # the same goals as the real run, for a paired comparison
+    assert read_run(run)["status"] != "real-tested" and read_run(run)["real"] is None
+
+    cli.main([str(run), "--no-viewer", "--seconds", "0.3", "--no-record", *goal_args()])
+    cli.main([str(run), "--no-viewer", "--seconds", "0.3", "-n", "1"])  # random goals: no record
+    assert len(list((run / "validation").glob("*.json"))) == 1

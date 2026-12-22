@@ -42,8 +42,9 @@ import numpy as np
 
 from so101_rl.evalspec import Episode, EvalSpec, generic_spec
 from so101_rl.policy import load_run, model_path, run_limits
+from so101_rl.runs import load_config, refresh_status, write_json
 from so101_rl.stats import describe, wilson_interval
-from so101_rl.training import git_commits, load_config, make_env, versions, write_json
+from so101_rl.training import git_commits, make_env, versions
 
 WHICH = ("best", "final")
 SUMMARY_FORMAT = 1
@@ -296,7 +297,7 @@ def _store(run: Path, which: str, rows: Sequence[Mapping[str, Any]], columns: Se
     config = load_config(run)
     stored = {key: value for key, value in summary.items() if key != "key"}
     config["benchmark"] = {**(config.get("benchmark") or {}), which: stored}
-    write_json(run / "config.json", config)
+    refresh_status(run, config)  # a benchmark that validates makes the run `validated`
 
 
 # --- the benchmark ------------------------------------------------------------------------------------------------

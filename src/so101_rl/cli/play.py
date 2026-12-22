@@ -19,6 +19,10 @@ step) to its rest pose, then the torque goes off.
 moves: inside the region the run trained on (x >= 0.05, z >= --min-height, 0.12 <= r <= 0.45 m) and inside the
 workspace of safety.json. --real needs --goal and asks before the arm moves; see docs/real-arm.md.
 
+With --goal the run is recorded in the run folder: validation/real_<date>.json (--real; the run becomes
+real-tested) or validation/sim_<date>.json, for a sim/real comparison per goal (docs/runs.md). --measure asks for a
+ruler measurement after each goal on the real arm.
+
 --rerun / --save use so101-core's Rerun Visualizer: per joint what the policy sent to SafeFollower, what SafeFollower
 sent on and what the arm measured, as positions and velocities, plus the sim's reported velocity and effort. A Policy
 tab adds the policy's actions, the tip-to-goal distance and the goals.
@@ -51,6 +55,10 @@ def build_parser() -> argparse.ArgumentParser:
         metavar=("X", "Y", "Z"),
         help="a goal for the gripper tip in m, base frame (repeat for more); replaces the random goals and -n",
     )
+    parser.add_argument(
+        "--measure", action="store_true", help="--real: ask for a ruler measurement of each goal, for the record"
+    )
+    parser.add_argument("--no-record", action="store_true", help="don't write the validation record of --goal runs")
     parser.add_argument(
         "--min-height",
         type=float,
@@ -93,6 +101,8 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit("--seconds must be above 0")
     if args.real and not args.goal:
         sys.exit("--real needs the goals to reach: --goal X Y Z (m), once per goal. See docs/real-arm.md.")
+    if args.measure and not args.real:
+        sys.exit("--measure is for the real arm (--real): the sim's tip position is exact.")
     if args.real and args.no_viewer:
         sys.exit("--no-viewer is for the sim; the real arm has no MuJoCo viewer and always runs in real time.")
     if not args.real and not args.no_viewer:
@@ -193,6 +203,11 @@ def play(args: argparse.Namespace) -> list[float]:
         # joint_state: the sim also reports joint velocities and efforts, for the Rerun plots.
         sim = follower = MujocoFollower(control_hz=hz, viewer=viewer, scene=install_scene(SCENE), joint_state=record)
     robot = SafeFollower(follower, limits, workspace=settings["workspace"])
+    recorder = None
+    if args.goal and not args.no_record:
+        from so101_rl.validation import ValidationRecorder, ask_ruler_cm
+
+        recorder = ValidationRecorder(robot, success_m, ask_ruler=ask_ruler_cm if args.measure else None)
 
     visualizer = log = None
     if record:
@@ -217,10 +232,13 @@ def play(args: argparse.Namespace) -> list[float]:
             log.goal(i, goal)
 
     def on_step(step) -> None:
-        # In the sim on its own clock: each step advances it by whole physics steps, not exactly 1/hz. The real arm:
-        # the wall clock.
-        visualizer.log_step(step.measured, step.requested, step.sent, t=sim.data.time if sim is not None else None)
-        log.step(step)
+        if recorder is not None:
+            recorder.step(step)
+        if visualizer is not None:
+            # In the sim on its own clock: each step advances it by whole physics steps, not exactly 1/hz. The real
+            # arm: the wall clock.
+            visualizer.log_step(step.measured, step.requested, step.sent, t=sim.data.time if sim is not None else None)
+            log.step(step)
 
     def on_result(i, goal, distance) -> None:
         count = f"{i + 1}/{total}" if total else f"{i + 1}"
@@ -228,6 +246,8 @@ def play(args: argparse.Namespace) -> list[float]:
         print(f"goal {count} [{_xyz(goal)}] m: tip [{_xyz(io.ee)}] m, {distance * 100:.1f} cm, {result}", flush=True)
         if log is not None:
             log.result(i, goal, distance)
+        if recorder is not None:
+            recorder.result(i, goal, distance, io.ee)
 
     goals_text = f"{total} goals" if args.goal else f"{total} random goals" if total else "random goals until Ctrl+C"
     shown = [name for name, on in (("the MuJoCo viewer", viewer), ("Rerun", args.rerun)) if on]
@@ -244,7 +264,7 @@ def play(args: argparse.Namespace) -> list[float]:
             realtime=real or viewer or args.rerun,  # watched or real: real time. Otherwise as fast as the sim goes.
             on_goal=on_goal,
             on_result=on_result,
-            on_step=on_step if record else None,
+            on_step=on_step if record or recorder is not None else None,
             return_step=RETURN_STEP,
         )
     finally:
@@ -252,6 +272,26 @@ def play(args: argparse.Namespace) -> list[float]:
             visualizer.close()
     if args.save is not None:
         print(f"Saved {pretty(args.save)}. Open it with: uv run rerun {pretty(args.save)}")
+    if recorder is not None:
+        from so101_rl.training import limits_to_dict
+        from so101_rl.validation import hardware_files, sha256
+
+        path = recorder.write(
+            run,
+            "real" if real else "sim",
+            model_file=model_path(run, best=best),
+            planned=total,
+            safety={
+                "path": str(pretty(SAFETY_CONFIG_PATH)),
+                "sha256": sha256(SAFETY_CONFIG_PATH),
+                "limits": limits_to_dict(limits),
+                "task_workspace": _workspace_dict(settings["workspace"]),
+            },
+            settings={"control_hz": hz, "seconds_per_goal": seconds, "success_m": success_m},
+            hardware=hardware_files() if real else None,
+        )
+        if path is not None:
+            print(f"Recorded {pretty(path)}.")
 
     if distances:
         reached = sum(d < success_m for d in distances)
@@ -260,6 +300,12 @@ def play(args: argparse.Namespace) -> list[float]:
             f"{sum(distances) / len(distances) * 100:.1f} cm, max {max(distances) * 100:.1f} cm."
         )
     return distances
+
+
+def _workspace_dict(workspace) -> dict | None:
+    import dataclasses
+
+    return None if workspace is None else dataclasses.asdict(workspace)
 
 
 def _xyz(point) -> str:

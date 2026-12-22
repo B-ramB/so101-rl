@@ -328,6 +328,8 @@ def test_benchmark_writes_files_and_reuses_them(urdf, tmp_path, clean_git):
     config = json.loads((run / "config.json").read_text())
     assert config["benchmark"]["final"]["success"] == summary["success"]
     assert "key" not in config["benchmark"]["final"] and config["name"] == "untrained"  # the rest is kept
+    # the status is stored with it: an untrained policy does not validate, and the run has no result (never trained)
+    assert config["status"] == ("validated" if summary["validated"] else "interrupted")
 
     assert benchmark(run, "final", episodes=3).cached
     assert not benchmark(run, "final", episodes=3, force=True).cached

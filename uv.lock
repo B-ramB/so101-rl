@@ -1420,6 +1420,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "gymnasium" },
+    { name = "pyyaml" },
     { name = "rerun-sdk" },
     { name = "so101-core", extra = ["sim"] },
     { name = "stable-baselines3" },
@@ -1435,6 +1436,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "gymnasium", specifier = ">=1.1" },
+    { name = "pyyaml", specifier = ">=6.0" },
     { name = "rerun-sdk", specifier = ">=0.40" },
     { name = "so101-core", extras = ["sim"], editable = "../so101-core" },
     { name = "stable-baselines3", specifier = ">=2.7" },
