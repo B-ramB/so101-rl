@@ -15,10 +15,14 @@ Metrics are functions of an `Episode`: everything one episode produced (observat
 the reset and of every step). The env reports the raw values through `info`; the spec turns them into numbers. Every
 spec also gets the generic metrics: success, episode reward, length, smoothness and a step count per safety key.
 
+A spec may also have a `GoalGrid`: a regular grid of goals for the goal map (`so101-rl-eval --grid`), which shows
+*where* a policy fails, and a `grid_filter` that says which grid goals are fair to test.
+
 This module only needs numpy, so an env module can define its spec without importing Stable-Baselines3 or torch.
 """
 
 import dataclasses
+import math
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -27,9 +31,11 @@ import numpy as np
 from so101_rl.stats import STATS
 
 DEFAULT_EPISODES = 100
-DEFAULT_SEED0 = 20_000  # used nowhere else: training uses the seed, EvalCallback seed + 10 000, rollouts 1000-1002
-# Spec fields `--spec-kwargs` may set: plain JSON values. `name`, `version` and `metrics` belong to the task's code.
-OVERRIDABLE = ("episodes", "seed0", "success", "env_kwargs", "safety", "validated")
+DEFAULT_SEED0 = 20_000  # training: the seed; EvalCallback: seed + 10 000; rollouts: 1000-1002; goal map: 20 000
+# Spec fields `--spec-kwargs` may set: plain JSON values. `name`, `version`, `metrics` and `grid_filter` belong to the
+# task's code.
+OVERRIDABLE = ("episodes", "seed0", "success", "env_kwargs", "safety", "validated", "grid")
+GRID_AXES = ("radius", "height", "angle")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -103,6 +109,93 @@ class Thresholds:
         return rate >= self.min_success and lower >= self.min_lower
 
 
+@dataclasses.dataclass(frozen=True)
+class GoalGrid:
+    """A regular grid of goals around the base's z axis, for the goal map (`so101-rl-eval --grid`).
+
+    radius, height: (lo, hi, n) in m: n values from lo to hi, both included. radius is the horizontal distance from
+        the base's z axis, height the goal's z (the table is z = 0).
+    angle: (lo, hi, n) in rad, around the z axis from x (forward) towards y: atan2(y, x).
+    start_seed: the seed of every cell's reset. The env draws the start pose from the seed before it takes the goal,
+        so every cell starts from the same pose and only the goal differs.
+
+        grid = GoalGrid(radius=(0.14, 0.44, 5), height=(0.06, 0.48, 4), angle=(-1.1, 1.1, 5))
+        grid.cells()    # (100, 3): radius, height, angle of every cell; the angle changes fastest
+        grid.points()   # (100, 3): the goals as x, y, z in the base frame
+    """
+
+    radius: tuple[float, float, int]
+    height: tuple[float, float, int]
+    angle: tuple[float, float, int]
+    start_seed: int = DEFAULT_SEED0
+
+    def __post_init__(self):
+        for name in GRID_AXES:
+            object.__setattr__(self, name, _axis(name, getattr(self, name)))
+        if self.radius[0] < 0:
+            raise ValueError(f"radius must be 0 or more, got {list(self.radius)}")
+        if isinstance(self.start_seed, bool) or not isinstance(self.start_seed, int) or self.start_seed < 0:
+            raise ValueError(f"start_seed must be an integer, 0 or more, got {self.start_seed!r}")
+
+    @property
+    def shape(self) -> tuple[int, int, int]:
+        """Values per axis: (radius, height, angle)."""
+        return self.radius[2], self.height[2], self.angle[2]
+
+    def axis(self, name: str) -> np.ndarray:
+        """The values of one axis ("radius", "height" or "angle"), rounded to 1e-10 so 0.2 is not 0.19999999999999998."""
+        lo, hi, n = getattr(self, name)
+        return np.round(np.linspace(lo, hi, n), 10)
+
+    def cells(self) -> np.ndarray:
+        """(N, 3): radius, height and angle of every cell, radius slowest and angle fastest."""
+        mesh = np.meshgrid(*(self.axis(name) for name in GRID_AXES), indexing="ij")
+        return np.stack([m.reshape(-1) for m in mesh], axis=1)
+
+    def points(self) -> np.ndarray:
+        """(N, 3): the goal of every cell as x, y, z in m in the base frame, in the order of `cells`."""
+        radius, height, angle = self.cells().T
+        return np.stack([radius * np.cos(angle), radius * np.sin(angle), height], axis=1)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {name: list(getattr(self, name)) for name in GRID_AXES} | {"start_seed": self.start_seed}
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "GoalGrid":
+        """From JSON: {"radius": [lo, hi, n], "height": [...], "angle": [...], "start_seed": 20000}."""
+        if not isinstance(data, Mapping):
+            raise TypeError(f"a grid must be a JSON object, got {data!r}")
+        unknown = sorted(set(data) - {*GRID_AXES, "start_seed"})
+        missing = [name for name in GRID_AXES if name not in data]
+        if unknown or missing:
+            raise ValueError(
+                f"a grid has radius, height, angle ([lo, hi, n] each) and start_seed; {unknown or missing}"
+            )
+        return cls(**dict(data))
+
+
+def _axis(name: str, value: Any) -> tuple[float, float, int]:
+    """(lo, hi, n) checked: finite lo <= hi, an integer n >= 1, and lo == hi when n is 1."""
+    try:
+        lo, hi, n = value
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be [lo, hi, n], got {value!r}") from None
+    if isinstance(n, bool) or not isinstance(n, (int, np.integer)) or n < 1:
+        raise ValueError(f"{name}: n must be an integer, 1 or more, got {n!r}")
+    try:
+        lo, hi = float(lo), float(hi)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name}: lo and hi must be numbers, got {value!r}") from None
+    if not (math.isfinite(lo) and math.isfinite(hi) and lo <= hi):
+        raise ValueError(f"{name}: expected finite lo <= hi, got {lo}, {hi}")
+    if n == 1 and lo != hi:
+        raise ValueError(f"{name}: one value (n = 1) needs lo == hi, got {lo}, {hi}")
+    return lo, hi, int(n)
+
+
+GridFilter = Callable[[Any, np.ndarray], np.ndarray]
+
+
 def _smoothness(episode: Episode) -> float | None:
     """Mean ‖a_t - a_(t-1)‖ over the episode: 0 for a constant action. None with fewer than 2 steps."""
     if episode.length < 2:
@@ -131,6 +224,9 @@ class EvalSpec:
     metrics: the task's metrics, by name; they must not reuse a generic name.
     safety: boolean info keys; each becomes a metric `<key>_steps`, the steps with the key set.
     validated: the thresholds for "validated"; None for a task without them.
+    grid: the goal map's grid (`GoalGrid`); None for a task without a map.
+    grid_filter: (env, goals (N, 3)) -> (N,) bool: which grid goals are fair to test, e.g. only goals like the ones it
+        trained on. The env is the eval env. None tests every goal.
     overrides: what `with_overrides` changed, for the record.
     """
 
@@ -143,6 +239,8 @@ class EvalSpec:
     metrics: Mapping[str, Metric] = dataclasses.field(default_factory=dict)
     safety: tuple[str, ...] = ()
     validated: Thresholds | None = None
+    grid: GoalGrid | None = None
+    grid_filter: GridFilter | None = None
     overrides: Mapping[str, Any] = dataclasses.field(default_factory=dict)
 
     def __post_init__(self):
@@ -159,7 +257,8 @@ class EvalSpec:
         """A copy with `overrides` (JSON values, e.g. from `--spec-kwargs`) applied to the fields in `OVERRIDABLE`.
 
         `env_kwargs` is merged into the spec's own; `validated` takes {"min_success": .., "min_lower": ..} (merged into
-        the current thresholds) or None. An unknown field raises a ValueError.
+        the current thresholds) or None; `grid` takes `GoalGrid` fields (merged into the current grid) or None. An
+        unknown field raises a ValueError.
         """
         unknown = sorted(set(overrides) - set(OVERRIDABLE))
         if unknown:
@@ -181,6 +280,14 @@ class EvalSpec:
                         raise ValueError(f"validated takes min_success and min_lower: {e}") from e
                 else:
                     raise ValueError(f"validated must be a JSON object or null, got {value!r}")
+            elif key == "grid":
+                if value is None:
+                    changes[key] = None
+                elif isinstance(value, Mapping):
+                    current = self.grid.to_dict() if self.grid is not None else {}
+                    changes[key] = GoalGrid.from_dict(current | dict(value))
+                else:
+                    raise ValueError(f"grid must be a JSON object or null, got {value!r}")
             elif key == "safety":
                 if isinstance(value, str) or not isinstance(value, Sequence):
                     raise ValueError(f"safety must be a list of info keys, got {value!r}")
