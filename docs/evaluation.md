@@ -117,6 +117,8 @@ commit) always reruns, since it may have changed.
 | `--spec-kwargs` | `{}` | override fields of the task's `EvalSpec` as JSON for this call (below) |
 | `--json` | off | print the summaries as a JSON list instead of the table |
 | `--force` | off | run even when a matching benchmark is stored |
+| `--grid` | off | the goal map instead of the benchmark ([below](#goal-map-so101-rl-eval---grid)) |
+| `--view` / `--save <rrd>` | off | with `--grid`: the maps in the Rerun viewer / in a file |
 
 Ctrl+C stops between runs: finished runs keep their files, the run in progress writes nothing. The exit code is 1 when
 a run could not be benchmarked (e.g. no config.json).
@@ -181,6 +183,74 @@ uv run so101-rl-eval runs/<name> --spec-kwargs '{"env_kwargs": {"success_m": 0.0
 The override is written into the summary and is part of the cache key, so results with different settings never mix.
 The run's own files keep one benchmark per model: an override replaces the stored one.
 
+## Goal map: `so101-rl-eval --grid`
+
+The benchmark says *how good* a policy is; it does not say *where* it fails. Random goals mix easy and hard regions,
+so a policy that misses every goal low and far out can still score 90 %. The goal map runs one episode per goal of a
+regular grid over the training goals instead, and shows where the misses are: what to train on next, and which goals
+are worth trying on the real arm.
+
+```bash
+uv run so101-rl-eval runs/<name> --grid                     # best model (final when there is none)
+uv run so101-rl-eval runs/a runs/b --grid --view            # the maps side by side in Rerun
+uv run so101-rl-eval runs/<name> --grid --save map.rrd      # the same as a file
+uv run so101-rl-eval runs/<name> --grid --spec-kwargs '{"grid": {"radius": [0.2, 0.4, 9]}}'   # a finer radius
+```
+
+| | |
+|---|---|
+| Goals | a grid around the base's z axis: 5 radii × 4 heights × 5 angles = 100 goals (reach) |
+| Start pose | the same for every goal: each episode resets with seed 20 000 and `options={"goal": goal}`; the env draws the start pose from the seed before it takes the goal |
+| Policy, env | as the benchmark: the best model by default (`--final`), the run's env kwargs and the safety limits it trained with, deterministic actions |
+| Reachable | a grid goal is tested only when it is inside the goal region and within `success_m` of one of 50 000 goals drawn as in training (`sample_goal`, seed 30 000): goals like the ones it trained on. The others are grey in the map and not counted as failures |
+
+Reach's grid is the 1st–99th percentile of 50 000 training goals in each direction, rounded inwards:
+
+| Axis | Training goals, 1st–99th percentile | Grid |
+|---|---|---|
+| radius (from the base's z axis) | 0.128–0.445 m | 0.14, 0.215, 0.29, 0.365, 0.44 m |
+| height (above the table) | 0.054–0.503 m | 0.06, 0.20, 0.34, 0.48 m |
+| angle (atan2(y, x)) | −64.7° to 64.6° | −64°, −32°, 0°, 32°, 64° |
+
+Training goals are the tip positions of random joint poses, so they are not uniform in space: close and low (radius
+under 0.2 m, height under 0.2 m) they are rare, and some grid goals there are left out although the arm reaches them.
+"Reachable" means "like the training goals", not "inside the arm's workspace".
+
+Files, next to the benchmark's, cached the same way (same model, grid, spec and committed code; `--force` reruns):
+
+```
+runs/<name>/eval/
+├── goal_map_<which>.csv    one row per grid goal: cell, radius, height, angle, goal_x/y/z, reachable, every metric
+├── goal_map_<which>.json   the grid, counts, success over the tested goals (Wilson interval), distances, seeds, commits
+└── goal_map_<which>.png    success and median final distance over radius × height, each cell over its 5 angles
+```
+
+The PNG has two panels: in each cell the tested goals reached (e.g. `4/5`) and their median final distance in cm, on a
+fixed 0–5 cm scale so maps of different runs compare directly. Grey cells have no tested goal. In Rerun (`--view`,
+`--save`) every grid goal is a point beside the arm at home: green reached, amber missed by less than 5 cm, red missed
+by more, grey not tested, each labelled with its final distance.
+
+A task sets its grid in its `EvalSpec` (`grid=GoalGrid(radius=(lo, hi, n), height=..., angle=..., start_seed=...)`,
+angles in radians) and, optionally, `grid_filter(env, goals) -> mask`. `--spec-kwargs '{"grid": {...}}'` changes it
+for one call, merged into the task's grid; a task without a grid gets a clear error from `--grid`.
+
+### The map of the 300k SAC run
+
+`reach-sac-s0-300k`, retrained on Linux (CPU, 2026-12-23) with the command of
+[training.md](training.md#results-so101reach-v0): its best model scores 91 % [83.8, 95.2] on the benchmark (the final
+one 92 % [85.0, 95.9], validated). On the map:
+
+![Goal map of reach-sac-s0-300k](images/goal_map_reach-sac-s0-300k.png)
+
+- **52 of the 64 tested goals reached (81 % [70.0, 88.9])**, less than the benchmark's 91 %: the grid gives the edges of
+  the training goals as much weight as the middle, where random goals crowd.
+- **The middle is solid:** radius 29–36.5 cm at heights 20–34 cm, 20 of 20.
+- **It fails at the edges**, and every miss is a near miss (2.3–3.7 cm): close and high (radius 14–21.5 cm at 48 cm
+  height: 5 of 10 reached), low (6 cm: 14 of 20), mostly at the extreme angles (8 of the 12 misses at ±64°) and far out
+  (radius 44 cm, 6 cm high: 3 of 5). 4 of the 12 misses had been within 2 cm and drifted out again.
+- What to try next: more training goals at the edges (a goal sampler that is uniform in space instead of in joint
+  space), or a longer run. For the real arm (#6), goals in the solid middle are the fair first test.
+
 ## Results: So101Reach-v0
 
 The runs of [training.md](training.md#results-so101reach-v0), benchmarked on an Apple M5 Pro (2026-12-13):
@@ -201,4 +271,4 @@ The runs of [training.md](training.md#results-so101reach-v0), benchmarked on an 
 - No run touched the table; only the probe was held at the workspace boundary.
 - **Speed:** 100 episodes (12 000 env steps) take about 2.5 s on the CPU.
 
-Where in the goal space a policy fails (a map over radius × height × angle) comes with #21, split off #18.
+Where in the goal space a policy fails: the [goal map](#goal-map-so101-rl-eval---grid).

@@ -143,9 +143,9 @@ class GoalGrid:
         return self.radius[2], self.height[2], self.angle[2]
 
     def axis(self, name: str) -> np.ndarray:
-        """The values of one axis ("radius", "height" or "angle")."""
+        """The values of one axis ("radius", "height" or "angle"), rounded to 1e-10 so 0.2 is not 0.19999999999999998."""
         lo, hi, n = getattr(self, name)
-        return np.linspace(lo, hi, n)
+        return np.round(np.linspace(lo, hi, n), 10)
 
     def cells(self) -> np.ndarray:
         """(N, 3): radius, height and angle of every cell, radius slowest and angle fastest."""

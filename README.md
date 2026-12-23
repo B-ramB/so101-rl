@@ -14,6 +14,7 @@ and [Gymnasium](https://gymnasium.farama.org).
 | `uv run so101-rl-play runs/<name>` | Watch a trained policy reach random goals in the MuJoCo viewer, through `SafeFollower` as on the real arm ([docs/play.md](docs/play.md)) |
 | `uv run so101-rl-play runs/<name> --real --goal X Y Z ...` | Run the policy on the real follower, to goals you choose ([docs/real-arm.md](docs/real-arm.md)) |
 | `uv run so101-rl-eval runs/<name> ...` | Benchmark trained policies on 100 held-out episodes: success with a 95 % interval, distance, smoothness, safety ([docs/evaluation.md](docs/evaluation.md)) |
+| `uv run so101-rl-eval runs/<name> --grid` | Map where in the goal space a policy fails: one episode per goal of a grid over radius × height × angle ([docs/evaluation.md](docs/evaluation.md#goal-map-so101-rl-eval---grid)) |
 | `uv run so101-rl-runs` | All runs in one table: status (trained → validated → real-tested), benchmark, real-arm result, tags; edit tags and notes ([docs/runs.md](docs/runs.md)) |
 | `uv run so101-rl-sweep sweep.yaml` | Train a grid of settings × seeds, each benchmarked, resumable after Ctrl+C ([docs/runs.md](docs/runs.md#sweeps-so101-rl-sweep)) |
 
