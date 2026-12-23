@@ -209,7 +209,7 @@ def test_cli_baseline(tmp_path, capsys):
     probes = [str(fake_run(tmp_path, f"probe-s{s}", seed=s, success=v)) for s, v in enumerate((0.23, 0.14, 0.26))]
     baseline = tmp_path / "baselines" / "probe.json"
     cli.main([*probes, "--out", str(tmp_path / "r1"), "--baseline", str(baseline), "--update-baseline"])
-    assert "threshold 4%" in capsys.readouterr().out and baseline.is_file()
+    assert "threshold 4 %" in capsys.readouterr().out and baseline.is_file()
 
     ok = fake_run(tmp_path, "nightly-ok", seed=0, success=0.2)
     cli.main([str(ok), "--out", str(tmp_path / "r2"), "--baseline", str(baseline)])

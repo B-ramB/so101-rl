@@ -89,17 +89,18 @@ other settings than the baseline. The run folder and the report are uploaded as 
 
 The threshold is not guessed. It was measured from 3 seeds of the probe: the worst seed minus a margin of 10 points
 (about the benchmark's own 95 % half-width at 100 episodes, near 25 %). A run as bad as the worst seed measured passes;
-a run that has stopped learning fails. It catches a broken reward, env or training loop, not a few points of decline:
-compare seeds in a report for that.
+a run that has stopped learning fails. The probe's seeds spread widely (14–26 %), so the threshold is low: it catches
+a broken reward, env or training loop, not a decline of a few points. Compare seeds in a report for that.
 
 | Baseline (2026-12-23, Linux, CPU) | |
 |---|---|
 | Runs | `probe-algo-sac-s0`, `-s1`, `-s2`: 60k SAC steps, seeds 0–2 |
-| Benchmark success | BASELINE_VALUES |
-| IQM | BASELINE_IQM |
-| Threshold | BASELINE_THRESHOLD |
+| Benchmark success | 23 %, 14 %, 26 % (100 episodes each) |
+| IQM | 21 % (3 seeds: the mean) |
+| Threshold | **4 %**: the worst seed, 14 %, minus 10 points |
 
-Checked once by hand: the same probe with the reward's sign flipped scores BROKEN_SUCCESS and fails the check.
+Checked once by hand, locally: the same probe with the reward's sign flipped (patched in, so it learns to move away)
+scores 0 % [0, 3.7], its tip ending 62 cm from the goal on average, and fails the check; the SAC seed-0 probe passes.
 
 A change that moves the probe on purpose (a new reward, other defaults) is accepted by measuring the baseline again
 from 3 seeds and committing it with the change:

@@ -1,0 +1,26 @@
+{
+  "format": 1,
+  "description": "made by so101-rl-report --update-baseline from Reach probe baseline",
+  "setting": {
+    "env_id": "so101_rl.envs:So101Reach-v0",
+    "algo": "sac",
+    "steps": 60000,
+    "n_envs": 1,
+    "env_kwargs": {},
+    "algo_kwargs": {}
+  },
+  "benchmark_episodes": 100,
+  "successes": {
+    "probe-algo-sac-s0": 0.23,
+    "probe-algo-sac-s1": 0.14,
+    "probe-algo-sac-s2": 0.26
+  },
+  "iqm": 0.21,
+  "margin": 0.1,
+  "threshold": 0.04,
+  "date": "2026-12-23T21:00:34",
+  "git": {
+    "so101-rl": "805a7885edccf42680573c45831cc75fe9938a5d",
+    "so101-core": "8055d0e854baa80f496a0b4af4c62bb3b8b0eb11"
+  }
+}

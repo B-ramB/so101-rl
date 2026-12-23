@@ -51,6 +51,10 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def percent(value: float) -> str:
+    return f"{value * 100:.0f} %"
+
+
 def slug(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "-", text).strip("-") or "report"
 
@@ -91,8 +95,8 @@ def main(argv: list[str] | None = None) -> None:
         args.baseline.parent.mkdir(parents=True, exist_ok=True)
         write_json(args.baseline, baseline)
         print(
-            f"Wrote {pretty(args.baseline)}: IQM {baseline['iqm']:.0%} over {len(baseline['successes'])} runs, "
-            f"threshold {baseline['threshold']:.0%}."
+            f"Wrote {pretty(args.baseline)}: IQM {percent(baseline['iqm'])} over {len(baseline['successes'])} runs, "
+            f"threshold {percent(baseline['threshold'])}."
         )
     elif args.baseline:
         try:
@@ -111,8 +115,8 @@ def main(argv: list[str] | None = None) -> None:
         result = report.baseline
         for run in result["runs"]:
             state = "ok" if run["passed"] else (run["problem"] or "below the threshold")
-            success = "-" if run["success"] is None else f"{run['success']:.0%}"
-            print(f"{run['name']}: benchmark {success}, threshold {result['threshold']:.0%}: {state}")
+            success = "-" if run["success"] is None else percent(run["success"])
+            print(f"{run['name']}: benchmark {success}, threshold {percent(result['threshold'])}: {state}")
         if not result["passed"]:
             sys.exit("Regression check failed: see the report's 'Regression check' section.")
         print("Regression check passed.")
