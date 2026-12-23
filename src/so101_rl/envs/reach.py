@@ -14,6 +14,7 @@ would take the arm out of the workspace from so101_config/safety.json (the table
 How the task is benchmarked (`so101-rl-eval`) is `EVAL_SPEC` at the end of this module; see docs/evaluation.md.
 """
 
+import math
 import time
 from collections.abc import Mapping, Sequence
 from typing import ClassVar
@@ -25,7 +26,7 @@ from so101.kinematics import ArmPoints
 from so101.safety import SafetyLimits, Workspace, leaves_workspace
 from so101.sim.follower import MujocoFollower
 
-from so101_rl.evalspec import Episode, EvalSpec, Metric, Thresholds
+from so101_rl.evalspec import Episode, EvalSpec, GoalGrid, Metric, Thresholds
 from so101_rl.sim import ARM_JOINTS, SUFFIX, Kinematics, install_scene
 
 SCENE = "scene_reach.xml"
@@ -411,6 +412,47 @@ def _goal(axis: int):
     return lambda episode: float(episode.observations[0][GOAL][axis])
 
 
+# The goal map (`so101-rl-eval --grid`): 5 radii x 4 heights x 5 angles over where training goals are. The ranges are
+# the 1st-99th percentiles of 50 000 goals drawn with `sample_goal` (seed 0, the default safety.json), rounded inwards:
+# radius 0.128-0.445 m, height 0.054-0.503 m, angle -64.7-64.6 deg (docs/evaluation.md#goal-map-so101-rl-eval---grid).
+REACH_GRID = GoalGrid(radius=(0.14, 0.44, 5), height=(0.06, 0.48, 4), angle=(-math.radians(64), math.radians(64), 5))
+REACHABLE_SAMPLES = 50_000  # goals drawn as in training, to decide which grid goals are like them
+REACHABLE_SEED = 30_000  # used nowhere else
+
+
+def training_goals(env: gym.Env, n: int | None = None, seed: int = REACHABLE_SEED) -> np.ndarray:
+    """(n, 3): goals drawn as `env` draws them in training (`sample_goal` on its limits and goal region)."""
+    reach = env.unwrapped
+    rng = np.random.default_rng(seed)
+    n = REACHABLE_SAMPLES if n is None else n
+    return np.array(
+        [sample_goal(rng, reach.io.kinematics, reach.limits, reach.goal_region, reach.io.arm) for _ in range(n)]
+    )
+
+
+def reachable_goal_filter(env: gym.Env, goals: np.ndarray, samples: int | None = None) -> np.ndarray:
+    """(N,) bool: which `goals` (N, 3) are fair to test, i.e. like the goals the policy trained on.
+
+    A goal counts when it is inside the env's goal region (`ReachEnv` rejects any other) and within `success_m` of one
+    of `samples` goals drawn as in training (`training_goals`, 50 000 by default). No inverse kinematics: a goal next to
+    a training goal is reachable with the arm inside the workspace, because that training goal is. Training goals are
+    uniform in joint space, not in space, so a region the arm rarely trains on (low and close) can count as not like
+    them although the arm reaches it.
+    """
+    reach = env.unwrapped
+    goals = np.asarray(goals, dtype=np.float64).reshape(-1, 3)
+    inside = np.array([reach.goal_region.contains(goal) for goal in goals], dtype=bool)
+    if not inside.any():
+        return inside
+    reference = training_goals(env, samples)
+    nearest = np.full(len(goals), np.inf)
+    for start in range(0, len(reference), 10_000):  # 10 000 x N distances at a time
+        chunk = reference[start : start + 10_000]
+        distances = np.linalg.norm(goals[:, None, :] - chunk[None, :, :], axis=2)
+        nearest = np.minimum(nearest, distances.min(axis=1))
+    return inside & (nearest <= reach.success_m)
+
+
 EVAL_SPEC = EvalSpec(
     name="reach",
     version=1,
@@ -426,4 +468,6 @@ EVAL_SPEC = EvalSpec(
         "goal_z": Metric(_goal(2), "m", ()),
     },
     validated=Thresholds(min_success=0.90, min_lower=0.85),
+    grid=REACH_GRID,
+    grid_filter=reachable_goal_filter,
 )

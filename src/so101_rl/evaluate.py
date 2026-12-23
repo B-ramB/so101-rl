@@ -19,6 +19,15 @@ config.json, plus the spec's eval-only env kwargs. Actions are deterministic, so
 A run is not benchmarked again while its summary still matches: the same model file (sha256), episodes, first seed,
 spec and code commits. `force=True` reruns; uncommitted code (a `-dirty` commit) always reruns.
 
+The goal map (`goal_map`, `so101-rl-eval --grid`) says *where* a policy fails: one episode per goal of the task's
+`GoalGrid`, every one from the same start pose, for the grid goals the task's `grid_filter` calls fair. It writes
+
+    eval/goal_map_<which>.csv     one row per grid cell: radius, height, angle, goal, reachable, every metric
+    eval/goal_map_<which>.json    the grid, the counts, success over the reachable cells, seeds and commits
+    eval/goal_map_<which>.png     success and median final distance over radius x height (averaged over the angle)
+
+and is cached as the benchmark is.
+
 The pieces are library-neutral: `run_episodes` takes any observation -> action function, and only `load_policy`
 knows Stable-Baselines3, so checkpoints (#14) and other RL libraries (#15) plug in there. See docs/evaluation.md.
 """
@@ -48,10 +57,26 @@ from so101_rl.training import git_commits, make_env, versions
 
 WHICH = ("best", "final")
 SUMMARY_FORMAT = 1
+GOAL_MAP_FORMAT = 1
+GRID_COLUMNS = ("cell", "radius", "height", "angle", "goal_x", "goal_y", "goal_z", "reachable")
 EVAL_DIR = "eval"
 MAX_EPISODE_STEPS = 100_000  # an env that never ends an episode is a bug, not a long episode
 
 PolicyFn = Callable[[np.ndarray], np.ndarray]
+
+
+@dataclasses.dataclass
+class GoalMap:
+    """The goal map of one run's model: one row per grid cell and the summary (as written to the files).
+
+    cached: True when the files already matched and nothing was run.
+    """
+
+    run: Path
+    which: str
+    rows: list[dict[str, Any]]
+    summary: dict[str, Any]
+    cached: bool = False
 
 
 @dataclasses.dataclass
@@ -211,9 +236,10 @@ def benchmark_key(
     }
 
 
-def is_current(summary: Mapping[str, Any] | None, key: Mapping[str, Any]) -> bool:
-    """Whether `summary` was made with `key`. Never with unknown or uncommitted code: that may have changed."""
-    if not summary or summary.get("format") != SUMMARY_FORMAT:
+def is_current(summary: Mapping[str, Any] | None, key: Mapping[str, Any], fmt: int = SUMMARY_FORMAT) -> bool:
+    """Whether `summary` (of format `fmt`) was made with `key`. Never with unknown or uncommitted code: that may have
+    changed."""
+    if not summary or summary.get("format") != fmt:
         return False
     if any(commit is None or commit.endswith("-dirty") for commit in key["git"].values()):
         return False
@@ -377,3 +403,178 @@ def benchmark(
     }
     _store(run, which, rows, ["episode", "seed", *spec.metric_names()], summary)
     return Benchmark(run, which, rows, summary)
+
+
+# --- the goal map -------------------------------------------------------------------------------------------------
+
+
+def goal_map_paths(run: Path, which: str) -> tuple[Path, Path, Path]:
+    """`eval/goal_map_<which>.csv`, `.json` and `.png` of the run."""
+    folder = Path(run) / EVAL_DIR
+    return tuple(folder / f"goal_map_{which}.{suffix}" for suffix in ("csv", "json", "png"))
+
+
+def read_goal_map(run: Path, which: str) -> dict[str, Any] | None:
+    """The stored goal map summary of `which`, or None."""
+    path = goal_map_paths(run, which)[1]
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text())
+    except json.JSONDecodeError:
+        return None
+
+
+def goal_map_cells(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The map's cells: the grid rows grouped by (radius, height), over the angle, in the rows' order.
+
+    Each has radius, height, `angles` (grid goals), `reachable`, `successes`, `success_rate` (over the reachable
+    goals; None when there are none) and `median_distance` (m, over the reachable goals with a `final_distance`).
+    """
+    cells: dict[tuple[float, float], dict[str, Any]] = {}
+    for row in rows:
+        cell = cells.setdefault(
+            (row["radius"], row["height"]),
+            {"radius": row["radius"], "height": row["height"], "angles": 0, "reachable": 0, "successes": 0, "d": []},
+        )
+        cell["angles"] += 1
+        if row["reachable"]:
+            cell["reachable"] += 1
+            cell["successes"] += bool(row.get("success"))
+            if row.get("final_distance") is not None:
+                cell["d"].append(row["final_distance"])
+    result = []
+    for cell in cells.values():
+        distances = cell.pop("d")
+        cell["success_rate"] = cell["successes"] / cell["reachable"] if cell["reachable"] else None
+        cell["median_distance"] = float(np.median(distances)) if distances else None
+        result.append(cell)
+    return result
+
+
+def goal_map_key(
+    *, which: str, grid: Mapping[str, Any], spec: EvalSpec, model_sha256: str, git: Mapping[str, str | None]
+) -> dict[str, Any]:
+    """Everything that decides a goal map's numbers. A stored map with the same key is reused."""
+    spec_json = {key: value for key, value in spec.describe().items() if key != "overrides"}
+    return {"which": which, "grid": dict(grid), "spec": spec_json, "model_sha256": model_sha256, "git": dict(git)}
+
+
+def goal_map(
+    run: Path,
+    which: str = "best",
+    spec_overrides: Mapping[str, Any] | None = None,
+    force: bool = False,
+    device: str = "cpu",
+    png: bool = True,
+) -> GoalMap:
+    """The goal map of the run's `which` model on the task's `GoalGrid`; see the module docstring.
+
+    One deterministic episode per grid goal that the spec's `grid_filter` calls fair (`reachable`); the others get a row
+    without results. Every episode resets with the grid's `start_seed` and `options={"goal": goal}`.
+    spec_overrides: as for `benchmark`; `{"grid": {...}}` sets or changes the grid.
+    png: also draw eval/goal_map_<which>.png (matplotlib).
+
+    Raises FileNotFoundError for a missing run or model, ValueError for a task without a grid.
+    """
+    run = Path(run)
+    if not (run / "config.json").is_file():
+        raise FileNotFoundError(f"No run at {run}: it has no config.json.")
+    config = load_config(run)
+    spec = eval_spec(config["env_id"])
+    if spec_overrides:
+        spec = spec.with_overrides(spec_overrides)
+    if spec.grid is None:
+        raise ValueError(
+            f"{config['env_id']} has no goal grid (EvalSpec.grid): set one with "
+            '--spec-kwargs \'{"grid": {"radius": [lo, hi, n], "height": [lo, hi, n], "angle": [lo, hi, n]}}\''
+        )
+    path = model_file(run, which)
+    if not path.is_file():
+        hint = " (no evaluation finished yet; map the final model instead)" if which == "best" else ""
+        raise FileNotFoundError(f"No model at {path}{hint}")
+
+    grid = spec.grid
+    git = git_commits()
+    key = goal_map_key(which=which, grid=grid.to_dict(), spec=spec, model_sha256=_sha256(path), git=git)
+    csv_path, json_path, png_path = goal_map_paths(run, which)
+    stored = read_goal_map(run, which)
+    if (
+        not force
+        and is_current(stored, key, GOAL_MAP_FORMAT)
+        and csv_path.is_file()
+        and (png_path.is_file() or not png)
+    ):
+        return GoalMap(run, which, read_rows(csv_path), stored, cached=True)
+
+    policy, _ = load_policy(run, which, device)
+    env = make_env(config["env_id"], {**config["env_kwargs"], **spec.env_kwargs}, run_limits(config))
+    start = time.perf_counter()
+    try:
+        cells, points = grid.cells(), grid.points()
+        reachable = (
+            np.ones(len(points), dtype=bool)
+            if spec.grid_filter is None
+            else np.asarray(spec.grid_filter(env, points), dtype=bool)
+        )
+        resets = ((grid.start_seed, {"goal": point.tolist()}) for point in points[reachable])
+        recorded = iter(run_episodes(env, policy, resets))
+        success_m = getattr(env.unwrapped, "success_m", None)
+    finally:
+        env.close()
+    wall_time_s = time.perf_counter() - start
+
+    rows = []
+    for i, ((radius, height, angle), point, fair) in enumerate(zip(cells, points, reachable, strict=True)):
+        row = {
+            "cell": i,
+            "radius": float(radius),
+            "height": float(height),
+            "angle": float(angle),
+            "goal_x": float(point[0]),
+            "goal_y": float(point[1]),
+            "goal_z": float(point[2]),
+            "reachable": bool(fair),
+        }
+        values = spec.evaluate(next(recorded)) if fair else dict.fromkeys(spec.metric_names())
+        rows.append(row | {name: value for name, value in values.items() if name not in GRID_COLUMNS})
+
+    n = int(reachable.sum())
+    k = sum(bool(row["success"]) for row in rows if row["reachable"])
+    success = None
+    if n and all(row["success"] is not None for row in rows if row["reachable"]):
+        lower, upper = wilson_interval(k, n)
+        success = {"rate": k / n, "successes": k, "episodes": n, "ci95": [lower, upper], "interval": "wilson"}
+    distances = [row.get("final_distance") for row in rows if row["reachable"]]
+    summary = {
+        "format": GOAL_MAP_FORMAT,
+        "run": run.name,
+        "which": which,
+        "model": path.relative_to(run).as_posix(),
+        "model_sha256": key["model_sha256"],
+        "env_id": config["env_id"],
+        "spec": spec.describe(),
+        "grid": grid.to_dict(),
+        "shape": list(grid.shape),
+        "cells": len(rows),
+        "reachable": n,
+        "success": success,
+        "final_distance": describe(distances, ("mean", "median", "p90", "max")),
+        "success_m": success_m,
+        "seeds": [grid.start_seed],
+        "env_steps": int(sum(row["length"] or 0 for row in rows)),
+        "wall_time_s": round(wall_time_s, 2),
+        "date": datetime.now().isoformat(timespec="seconds"),
+        "git": git,
+        "versions": versions(),
+        "key": key,
+    }
+    csv_path.parent.mkdir(exist_ok=True)
+    metrics = [name for name in spec.metric_names() if name not in GRID_COLUMNS]  # reach's goal_x... are the grid's
+    write_rows(csv_path, rows, [*GRID_COLUMNS, *metrics])
+    write_json(json_path, summary)
+    if png:
+        from so101_rl.plots import goal_map_figure
+
+        goal_map_figure(rows, summary, png_path)
+    return GoalMap(run, which, rows, summary)
