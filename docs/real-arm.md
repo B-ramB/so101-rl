@@ -46,7 +46,8 @@ Do these once, in order, before the first `--real` run.
 4. **On the arm.** Keep a hand near it. **Ctrl+C** stops after the current step. The arm then moves slowly to its rest
    pose, and a second Ctrl+C skips that move and turns the torque off where the arm is. The arm drops when the torque
    goes off (so101-core docs/safety.md).
-5. **Measure.** At 3–4 goals, measure the tip against the goal with a ruler, in the base frame: base_link at the
+5. **Measure.** Add `--measure`: after each goal it asks for the tip-to-goal distance you measure (Enter skips). At
+   3–4 goals, measure the tip against the goal with a ruler, in the base frame: base_link at the
    origin, x forward, y left, z up, the table at z = 0 (as in [reach.md](reach.md)). If the error is consistently off in one
    direction, fix the joint offsets in `visualization.json` (`uv run so101-view-urdf`, `uv run so101-teleop --sim`),
    not the policy.
@@ -79,6 +80,14 @@ workspace.
 
 The goal map of `so101-rl-eval --grid` (#21) will show where in this region a policy is weakest. Pick a few goals
 where the sim succeeds and one where it is weakest.
+
+## The validation record
+
+Every `--real` run writes `validation/real_<date>.json` into the run folder, and `--sim` with the same `--goal` flags
+writes `validation/sim_<date>.json`. Each record holds, per goal, the tip, the distance, your ruler value, and the
+steps where SafeFollower changed a command. It also has the hashes of the calibration, `visualization.json` and
+`safety.json` used. The run becomes `real-tested`, and `so101-rl-runs` shows its latest real success and error. See
+[runs.md](runs.md#validation-records).
 
 ## Results
 

@@ -34,6 +34,8 @@ Moving the arm slowly to its rest pose (Ctrl+C to skip)...
 | `--sim` / `--real` | `--sim` | the MuJoCo sim, or the real follower ([real-arm.md](real-arm.md)); `--real` needs `--goal` and asks before the arm moves |
 | `--goal X Y Z` | none | a goal for the tip in m, base frame; repeat for more. Replaces the random goals and `-n`. Checked before anything moves ([which goals are accepted](real-arm.md#which-goals-are-accepted)) |
 | `--min-height` | 0.05 | the lowest `--goal` z in m; can only raise the run's goal region |
+| `--measure` | off | `--real`: ask for a ruler measurement after each goal, for the validation record |
+| `--no-record` | off | don't write the validation record of a `--goal` run (`validation/{sim,real}_<date>.json`, [runs.md](runs.md#validation-records)) |
 | `--final` | off | play `model.zip` (the end of training) instead of `best/best_model.zip` (best eval reward). Without a best model the final one plays |
 | `-n`, `--episodes` | 10 | goals to reach; 0 for no end |
 | `--seconds` | the run's `episode_s` (4 s) | time per goal |

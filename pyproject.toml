@@ -4,6 +4,7 @@ version = "0.1.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "gymnasium>=1.1",
+    "pyyaml>=6.0",
     "rerun-sdk>=0.40",
     "so101-core[sim]",
     "stable-baselines3>=2.7",
@@ -15,6 +16,8 @@ so101-rl-train = "so101_rl.cli.train:main"
 so101-rl-compare = "so101_rl.cli.compare:main"
 so101-rl-play = "so101_rl.cli.play:main"
 so101-rl-eval = "so101_rl.cli.evaluate:main"
+so101-rl-runs = "so101_rl.cli.runs:main"
+so101-rl-sweep = "so101_rl.cli.sweep:main"
 
 [build-system]
 requires = ["hatchling"]

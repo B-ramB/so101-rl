@@ -5,6 +5,8 @@ safety.json there holds the package defaults, and every run goes to pytest's tmp
 """
 
 import json
+import os
+import socket
 from datetime import datetime
 
 import numpy as np
@@ -13,10 +15,12 @@ from helpers import InterruptAt
 from so101.safety import SafetyLimits, Workspace
 from so101.utils.paths import FOLLOWER_URDF
 from stable_baselines3 import PPO, SAC, TD3
+from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.noise import NormalActionNoise
 
 from so101_rl.cli import train as cli
 from so101_rl.envs.reach import ReachEnv
+from so101_rl.runs import derive_status
 from so101_rl.training import (
     DEFAULT_TD3_NOISE,
     RunConfig,
@@ -159,9 +163,28 @@ def test_make_env_uses_the_run_kwargs_and_limits(urdf):
 @pytest.mark.sim
 def test_train_sac_writes_a_complete_run(urdf, tmp_path):
     cfg = RunConfig(
-        name="sac", steps=2_000, n_envs=2, eval_every=1_000, eval_episodes=2, algo_kwargs={"learning_starts": 200}
+        name="sac",
+        steps=2_000,
+        n_envs=2,
+        eval_every=1_000,
+        eval_episodes=2,
+        algo_kwargs={"learning_starts": 200},
+        tags=["probe"],
+        notes="a test",
     )
-    run = train(cfg, tmp_path)
+    seen = []
+
+    class StatusWhileTraining(BaseCallback):
+        def _on_step(self) -> bool:
+            if not seen:
+                seen.append(load_config(tmp_path / "sac"))
+            return True
+
+    run = train(cfg, tmp_path, callbacks=[StatusWhileTraining()])
+    [during] = seen
+    assert during["status"] == "running" and during["result"] is None
+    assert during["process"] == {"pid": os.getpid(), "host": socket.gethostname()}
+    assert derive_status(during) == "running"  # this process is alive
 
     assert run == tmp_path / "sac"
     for name in RUN_FILES:
@@ -173,6 +196,7 @@ def test_train_sac_writes_a_complete_run(urdf, tmp_path):
     assert config["env_id"] == "so101_rl.envs:So101Reach-v0"
     assert config["algo_kwargs"] == {"learning_starts": 200}
     assert SafetyLimits.from_dict(config["safety_limits"]) == SafetyLimits.load()
+    assert (config["tags"], config["notes"], config["status"]) == (["probe"], "a test", "trained")
     result = config["result"]
     assert result["steps_done"] == 2_000 and not result["interrupted"]
     assert result["evaluations"] == 2
@@ -194,7 +218,9 @@ def test_ctrl_c_saves_the_model(urdf, tmp_path):
     cfg = RunConfig(name="stopped", steps=100_000, algo_kwargs={"learning_starts": 100})
     run = train(cfg, tmp_path, callbacks=[InterruptAt(300)])
 
-    result = load_config(run)["result"]
+    config = load_config(run)
+    assert config["status"] == "interrupted"
+    result = config["result"]
     assert result["interrupted"]
     assert result["steps_done"] == 300
     assert SAC.load(run / "model.zip", device="cpu").num_timesteps == 300

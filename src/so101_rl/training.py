@@ -22,7 +22,6 @@ tools (e.g. a visualizer) can hook into a run without changing this module.
 
 import contextlib
 import dataclasses
-import json
 import os
 import re
 import shutil
@@ -47,6 +46,8 @@ from stable_baselines3.common.logger import KVWriter, Logger, make_output_format
 from stable_baselines3.common.noise import NormalActionNoise
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecEnv
 
+from so101_rl.runs import check_tag, load_config, process_info, refresh_status, write_json  # noqa: F401 - re-exported
+
 ALGOS: dict[str, type[BaseAlgorithm]] = {"sac": SAC, "td3": TD3, "ppo": PPO}
 # Off-policy algorithms learn from one env well; PPO needs many parallel envs for its rollouts.
 DEFAULT_N_ENVS = {"sac": 1, "td3": 1, "ppo": 8}
@@ -70,6 +71,7 @@ class RunConfig:
     n_envs: parallel envs; None = 1 for SAC and TD3, 8 for PPO. More than 1 runs them in subprocesses.
     eval_every: env steps between evaluations of `eval_episodes` deterministic episodes.
     name: the run folder name; None = `default_name`.
+    tags, notes: why the run exists, for the registry (`so101-rl-runs`); tags cannot contain commas.
     """
 
     env: str = "So101Reach-v0"
@@ -83,8 +85,11 @@ class RunConfig:
     eval_every: int = 10_000
     eval_episodes: int = 10
     name: str | None = None
+    tags: list[str] = dataclasses.field(default_factory=list)
+    notes: str = ""
 
     def __post_init__(self):
+        self.tags = list(dict.fromkeys(check_tag(tag) for tag in self.tags))  # stripped, without duplicates
         if self.algo not in ALGOS:
             raise ValueError(f"algo must be one of {sorted(ALGOS)}, got {self.algo!r}")
         if self.n_envs is None:
@@ -194,7 +199,9 @@ def train(
     callbacks: extra SB3 callbacks for `learn`. output_formats: extra SB3 logger outputs (next to stdout, CSV and
         TensorBoard). after_eval: a callback run after each evaluation (EvalCallback's `callback_after_eval`).
 
-    Ctrl+C stops training and still saves model.zip; config.json then has `"interrupted": true`.
+    Ctrl+C stops training and still saves model.zip; config.json then has `"interrupted": true`. config.json's
+    `status` is `running` while training (with this process's pid and host), then `trained` or `interrupted`
+    (`so101_rl.runs`).
     """
     run = Path(runs_dir if runs_dir is not None else default_runs_dir()) / cfg.name
     if run.exists():
@@ -248,7 +255,7 @@ def train(
                 print(f"\nInterrupted after {model.num_timesteps:,} steps; saving the model so far.", flush=True)
         model.save(run / "model.zip")
         config["result"] = _result(model, evaluation, interrupted, time.perf_counter() - start)
-        write_json(run / "config.json", config)
+        refresh_status(run, config)
         return run
     except BaseException:
         if created and not started:  # nothing trained yet: don't leave a folder that blocks the same name
@@ -260,11 +267,6 @@ def train(
                 # After Ctrl+C the subprocess workers have exited (they get the SIGINT too), so close can fail.
                 with contextlib.suppress(EOFError, BrokenPipeError, ConnectionResetError, OSError):
                     env.close()
-
-
-def load_config(run: Path) -> dict:
-    """A run's config.json."""
-    return json.loads((Path(run) / "config.json").read_text())
 
 
 def _config_json(cfg: RunConfig, limits: SafetyLimits, model: BaseAlgorithm) -> dict:
@@ -284,6 +286,10 @@ def _config_json(cfg: RunConfig, limits: SafetyLimits, model: BaseAlgorithm) -> 
         "started": datetime.now().isoformat(timespec="seconds"),
         "versions": versions(),
         "git": git_commits(),
+        "tags": list(cfg.tags),
+        "notes": cfg.notes,
+        "status": "running",
+        "process": process_info(),
         "result": None,
     }
 
@@ -306,13 +312,6 @@ def _result(model: BaseAlgorithm, evaluation: EvalCallback, interrupted: bool, w
 def _finite_or_none(value: float) -> float | None:
     """EvalCallback starts its rewards at -inf, which JSON cannot hold."""
     return float(value) if np.isfinite(value) else None
-
-
-def write_json(path: Path, data: dict | list) -> None:
-    """Write atomically, so a reader never sees half a file."""
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n")
-    os.replace(tmp, path)
 
 
 def versions() -> dict[str, str | None]:
