@@ -17,6 +17,7 @@ and [Gymnasium](https://gymnasium.farama.org).
 | `uv run so101-rl-eval runs/<name> --grid` | Map where in the goal space a policy fails: one episode per goal of a grid over radius × height × angle ([docs/evaluation.md](docs/evaluation.md#goal-map-so101-rl-eval---grid)) |
 | `uv run so101-rl-runs` | All runs in one table: status (trained → validated → real-tested), benchmark, real-arm result, tags; edit tags and notes ([docs/runs.md](docs/runs.md)) |
 | `uv run so101-rl-sweep sweep.yaml` | Train a grid of settings × seeds, each benchmarked, resumable after Ctrl+C ([docs/runs.md](docs/runs.md#sweeps-so101-rl-sweep)) |
+| `uv run so101-rl-report --tag sweep:<name>` | A report of an experiment: what differs, statistics over seeds, plots, goal maps, a conclusion to write ([docs/reports.md](docs/reports.md)) |
 
 ## Install
 
@@ -35,8 +36,9 @@ lerobot is pinned to `>=0.6.1,<0.7` (`[tool.uv] constraint-dependencies`), the r
 
 Training output goes to `runs/` (git-ignored): one folder per run with the model, the best model, the config and
 the curves, including a Rerun recording, and after training a benchmark of the best model. `so101-rl-runs` lists them
-all with their status. See [docs/training.md](docs/training.md), [docs/evaluation.md](docs/evaluation.md),
-[docs/runs.md](docs/runs.md) and [docs/visualization.md](docs/visualization.md).
+all with their status, and `so101-rl-report` writes the record of an experiment into `reports/` (git-ignored). See
+[docs/training.md](docs/training.md), [docs/evaluation.md](docs/evaluation.md), [docs/runs.md](docs/runs.md),
+[docs/reports.md](docs/reports.md) and [docs/visualization.md](docs/visualization.md).
 
 ## Envs
 
@@ -76,7 +78,9 @@ include `not hardware` when you pass your own (`-m "not slow"` alone would selec
 `so101_config/urdf` into it: sim tests use the real URDFs but never write to `so101_config/`.
 
 CI (`.github/workflows/ci.yml`) checks out this repo and so101-core side by side, then runs `uv sync --locked`,
-`uv run so101-fetch-urdfs`, `uv run ruff check` and the pytest selection above.
+`uv run so101-fetch-urdfs`, `uv run ruff check` and the pytest selection above. Every night
+(`.github/workflows/nightly.yml`) it also trains the 60k SAC probe and fails when its benchmark falls below
+`tests/baselines/reach_probe.json` ([docs/reports.md](docs/reports.md#the-nightly-regression-check)).
 
 ## so101-core documentation
 

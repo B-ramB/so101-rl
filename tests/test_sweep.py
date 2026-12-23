@@ -10,6 +10,7 @@ import sys
 import time
 
 import pytest
+from helpers import fake_run
 from so101.utils.paths import FOLLOWER_URDF
 from test_runs import benchmark, make_run
 
@@ -260,6 +261,20 @@ def test_a_sweep_trains_benchmarks_and_resumes(tmp_path, capsys):
 
     cli.main([str(path), "--runs-dir", str(runs_dir)])
     assert "Nothing to do: every run is done." in capsys.readouterr().out
+
+
+def test_report_after_a_finished_sweep(tmp_path, capsys):
+    path = tmp_path / "sweep.yaml"
+    path.write_text("name: done\nbase: {steps: 30000}\ngrid:\n  seed: [0, 1, 2]\n")
+    runs_dir = tmp_path / "runs"
+    for seed in range(3):
+        fake_run(runs_dir, f"done-s{seed}", seed=seed, tags=("sweep:done",))
+    cli.main([str(path), "--runs-dir", str(runs_dir), "--report"])
+    out = capsys.readouterr().out
+    assert "Nothing to do: every run is done." in out
+    report = tmp_path / "reports" / "sweep-done" / "report.md"
+    assert "(3 runs, 1 seed groups)" in out and report.is_file()
+    assert "# Sweep done" in report.read_text()
 
 
 def test_subprocess_import_is_cheap():

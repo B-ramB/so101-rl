@@ -33,8 +33,21 @@ from so101_rl.viz.rollout import Player, RolloutRecorder, play, rollout_seeds, s
 
 STEP_COLUMN = "time/total_timesteps"
 RACE_SPACING = 0.8  # m between the arms of a race, along y
-# config.json keys that are not settings: never listed as a difference.
-NOT_SETTINGS = ("format", "name", "started", "result", "versions")
+# config.json keys that are not settings: never listed as a difference. The last ones are the registry's (#19): what
+# happened to the run, not how it was trained.
+NOT_SETTINGS = (
+    "format",
+    "name",
+    "started",
+    "result",
+    "versions",
+    "tags",
+    "notes",
+    "status",
+    "process",
+    "benchmark",
+    "discarded",
+)
 
 
 @dataclass

@@ -127,7 +127,8 @@ uv run so101-rl-runs --tag sweep:action-cost --sort success
 | not tagged with this sweep, or without a readable config.json | leave it, never deleted |
 
 At the end it prints the sweep's runs, best benchmark first, and the `so101-rl-runs --tag sweep:<name>` command.
-`--report` is reserved for the comparison report of #20, which does not exist yet.
+`--report` then writes the sweep's report (`so101-rl-report --tag sweep:<name>`) into `reports/sweep-<name>/` next to
+the runs dir: seed groups with their statistics, plots and goal maps ([reports.md](reports.md)).
 
 ## Validation records
 
