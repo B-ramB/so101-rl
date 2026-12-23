@@ -145,3 +145,164 @@ def goal_map_figure(rows: Sequence[Mapping[str, Any]], summary: Mapping[str, Any
     fig.text(0.06, 0.012, note, color=INK_2, fontsize=7.5, ha="left")
     fig.subplots_adjust(left=0.07, right=0.98, top=0.86, bottom=0.15)
     return _save(fig, path)
+
+
+# --- reports (so101-rl-report) -------------------------------------------------------------------------------------
+
+# The categorical slots of the reference palette (light surface), in their fixed order: seed group i keeps slot i in
+# every figure of a report. More groups than slots is an error, never a generated color.
+SERIES = ("#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647")
+MAX_GROUPS = len(SERIES)
+GRIDLINE = "#e7e7e7"
+AXIS = "#c2c2c2"
+
+
+def _axes(fig: Figure, xlabel: str, ylabel: str):
+    ax = fig.add_subplot(1, 1, 1)
+    _style(ax)
+    ax.spines["bottom"].set_visible(True)
+    ax.spines["bottom"].set_color(AXIS)
+    ax.grid(axis="y", color=GRIDLINE, linewidth=0.8)
+    ax.set_axisbelow(True)
+    ax.set_xlabel(xlabel, color=INK_2, fontsize=8)
+    ax.set_ylabel(ylabel, color=INK_2, fontsize=8)
+    return ax
+
+
+def _percent_axis(ax) -> None:
+    ax.set_ylim(-0.03, 1.03)
+    ax.set_yticks([0, 0.25, 0.5, 0.75, 1.0], ["0 %", "25 %", "50 %", "75 %", "100 %"])
+
+
+def _target_line(ax, target: float) -> None:
+    ax.axhline(target, color=INK_2, linewidth=0.8, linestyle=(0, (4, 3)))
+    ax.text(
+        1.0, target, f" {target * 100:.0f} %", color=INK_2, fontsize=7, va="center", transform=ax.get_yaxis_transform()
+    )
+
+
+def _legend(ax, n: int, handles=None) -> None:
+    """For 2+ groups: one row above the plot, where it never covers data."""
+    if n >= 2:
+        ax.legend(
+            handles=handles,
+            loc="lower left",
+            bbox_to_anchor=(0.0, 1.0),
+            ncol=min(n, 4),
+            frameon=False,
+            fontsize=8,
+            labelcolor=INK,
+            borderaxespad=0.3,
+            handlelength=1.6,
+        )
+
+
+def _title(fig: Figure, title: str, subtitle: str) -> None:
+    fig.text(0.07, 0.95, title, color=INK, fontsize=10.5, ha="left")
+    fig.text(0.07, 0.905, subtitle, color=INK_2, fontsize=8, ha="left")
+    fig.subplots_adjust(left=0.08, right=0.93, top=0.8, bottom=0.12)
+
+
+def eval_success_figure(report, path: Path) -> Path:
+    """Eval success (10 episodes per evaluation) against env steps: per seed group the mean over its seeds as a line,
+    and the min-max of the seeds as a band. The steps are those every seed of the group evaluated at."""
+    from so101_rl.report import TARGET
+
+    fig = _figure(8.0, 4.2)
+    ax = _axes(fig, "env steps", "eval success")
+    for color, (name, runs) in zip(SERIES, report.groups.items(), strict=False):
+        common = sorted(set.intersection(*(set(run.eval_steps) for run in runs))) if runs else []
+        if not common:
+            continue
+        table = np.array(
+            [[dict(zip(run.eval_steps, run.eval_success, strict=True))[s] for s in common] for run in runs]
+        )
+        steps = np.array(common)
+        label = f"{name} ({len(runs)} seed{'s' if len(runs) != 1 else ''})"
+        if len(runs) > 1:
+            ax.fill_between(steps, table.min(axis=0), table.max(axis=0), color=color, alpha=0.15, linewidth=0)
+        ax.plot(steps, table.mean(axis=0), color=color, linewidth=2, label=label)
+    _percent_axis(ax)
+    _target_line(ax, TARGET)
+    ax.xaxis.set_major_formatter(lambda x, _: f"{x / 1000:.0f}k")
+    _legend(ax, len(report.groups))
+    _title(
+        fig,
+        "Eval success vs env steps",
+        "per seed group: the mean over its seeds (line) and the lowest to highest seed (band)",
+    )
+    return _save(fig, path)
+
+
+def success_vs_time_figure(report, path: Path) -> Path:
+    """Eval success against wall-clock minutes, one thin line per run in its group's color."""
+    from so101_rl.report import TARGET
+
+    fig = _figure(8.0, 4.2)
+    ax = _axes(fig, "wall time (min)", "eval success")
+    colors = dict(zip(report.groups, SERIES, strict=False))
+    labelled: set[str] = set()
+    for run in report.runs:
+        if not run.eval_minutes:
+            continue
+        label = None if run.group in labelled else run.group
+        labelled.add(run.group)
+        ax.plot(run.eval_minutes, run.eval_success, color=colors[run.group], linewidth=1.5, label=label, alpha=0.9)
+    _percent_axis(ax)
+    ax.set_xlim(left=0)
+    _target_line(ax, TARGET)
+    _legend(ax, len(report.groups))
+    _title(fig, "Eval success vs wall time", "one line per run, in its seed group's color")
+    return _save(fig, path)
+
+
+def final_distance_figure(report, path: Path) -> Path:
+    """The final tip-to-goal distance of every benchmark episode, one box per run (median, quartiles, 1.5 IQR
+    whiskers, outliers as dots), in its group's color, with the success radius as a line."""
+    fig = _figure(8.0, 4.2)
+    runs = [run for run in report.runs if run.distances]
+    ax = _axes(fig, "", "final distance (cm)")
+    colors = dict(zip(report.groups, SERIES, strict=False))
+    if runs:
+        boxes = ax.boxplot(
+            [np.asarray(run.distances) * 100 for run in runs],
+            widths=0.5,
+            patch_artist=True,
+            medianprops={"color": INK, "linewidth": 1.5},
+            whiskerprops={"color": INK_2, "linewidth": 1},
+            capprops={"color": INK_2, "linewidth": 1},
+            flierprops={"marker": "o", "markersize": 3, "markerfacecolor": INK_2, "markeredgewidth": 0},
+        )
+        for patch, run in zip(boxes["boxes"], runs, strict=True):
+            patch.set_facecolor(colors[run.group])
+            patch.set_edgecolor(SURFACE)
+        ax.set_xticks(range(1, len(runs) + 1), [run.name for run in runs], rotation=20, ha="right", fontsize=7)
+        success_m = _success_m(runs[0].config)
+        if success_m:
+            ax.axhline(success_m * 100, color=INK_2, linewidth=0.8, linestyle=(0, (4, 3)))
+            ax.text(
+                1.0,
+                success_m * 100,
+                f" {success_m * 100:g} cm",
+                color=INK_2,
+                fontsize=7,
+                va="center",
+                transform=ax.get_yaxis_transform(),
+            )
+    if len(report.groups) >= 2:
+        from matplotlib.patches import Patch
+
+        _legend(ax, len(report.groups), [Patch(color=colors[name], label=name) for name in report.groups])
+    _title(fig, "Final distance per benchmark episode", "100 held-out episodes per run; the line is the success radius")
+    fig.subplots_adjust(bottom=0.2)
+    return _save(fig, path)
+
+
+def _success_m(config: Mapping[str, Any]) -> float | None:
+    """The run's success radius, for a reach run (None for other envs)."""
+    try:
+        from so101_rl.policy import reach_settings
+
+        return float(reach_settings(dict(config))["success_m"])
+    except (ValueError, KeyError, TypeError):
+        return None

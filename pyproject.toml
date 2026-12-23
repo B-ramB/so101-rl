@@ -19,6 +19,7 @@ so101-rl-play = "so101_rl.cli.play:main"
 so101-rl-eval = "so101_rl.cli.evaluate:main"
 so101-rl-runs = "so101_rl.cli.runs:main"
 so101-rl-sweep = "so101_rl.cli.sweep:main"
+so101-rl-report = "so101_rl.cli.report:main"
 
 [build-system]
 requires = ["hatchling"]

@@ -5,6 +5,7 @@ Run with:
     uv run so101-rl-sweep sweep.yaml                    # one run at a time
     uv run so101-rl-sweep sweep.yaml --jobs 3           # three runs in parallel (each its own process)
     uv run so101-rl-runs --tag sweep:<name>             # the results, also while it runs
+    uv run so101-rl-sweep sweep.yaml --report           # and a report at the end (so101-rl-report)
 
 A sweep file is a base RunConfig plus a grid (see docs/runs.md):
 
@@ -50,7 +51,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dry-run", action="store_true", help="list the runs and what would happen, then stop")
     parser.add_argument("--runs-dir", type=Path, help="where run folders go (default: runs/ in this project)")
     parser.add_argument("--rerun", action="store_true", help="also record each run for Rerun (rerun.rrd)")
-    parser.add_argument("--report", action="store_true", help="write the sweep's report at the end (#20)")
+    parser.add_argument(
+        "--report",
+        action="store_true",
+        help="write the sweep's report at the end (so101-rl-report) into reports/sweep-<name>/ next to the runs dir",
+    )
     return parser
 
 
@@ -125,7 +130,17 @@ def main(argv: list[str] | None = None) -> None:
         print("Stopped. Run the same command again to resume.")
         sys.exit(130)
     if args.report:
-        print("The sweep report (so101-rl-report, #20) does not exist yet; nothing written.")
+        from so101_rl.cli import report
+
+        print()
+        try:  # a report that cannot be written does not undo the sweep: say why and carry on
+            out = runs_dir.parent / "reports" / f"sweep-{sweep.name}"  # reports/ next to runs/
+            report.main(
+                ["--tag", sweep.tag, "--runs-dir", str(runs_dir), "--out", str(out), "--title", f"Sweep {sweep.name}"]
+            )
+        except SystemExit as e:
+            if e.code:
+                print(f"No report: {e.code}")
     failed = [job for job in jobs if job.returncode]
     if failed:
         names = ", ".join(job.name for job in failed)

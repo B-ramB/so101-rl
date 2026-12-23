@@ -1,0 +1,281 @@
+{
+  "format": 1,
+  "title": "So101Reach-v0: SAC and TD3",
+  "date": "2026-12-23T21:22:18",
+  "source": "--tag sweep:probe-algo",
+  "differ": [
+    "algo",
+    "seed",
+    "steps"
+  ],
+  "groups": {
+    "algo=sac, steps=300000": {
+      "runs": [
+        "reach-sac-s0-300k"
+      ],
+      "seeds": [
+        0
+      ],
+      "conclusive": false,
+      "success": {
+        "values": [
+          0.91
+        ],
+        "iqm": 0.91,
+        "ci95": null
+      },
+      "steps_to_target": {
+        "values": [
+          240000
+        ],
+        "reached": 1,
+        "iqm": 240000.0,
+        "ci95": null
+      },
+      "median_distance": 0.007752236901301113,
+      "wall_time_s": 2772.3,
+      "steps_per_s": 108.21339681852612,
+      "commits": [
+        "805a7885edccf42680573c45831cc75fe9938a5d"
+      ]
+    },
+    "algo=sac, steps=60000": {
+      "runs": [
+        "probe-algo-sac-s0",
+        "probe-algo-sac-s1",
+        "probe-algo-sac-s2"
+      ],
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "conclusive": true,
+      "success": {
+        "values": [
+          0.23,
+          0.14,
+          0.26
+        ],
+        "iqm": 0.21,
+        "ci95": [
+          0.14,
+          0.26
+        ]
+      },
+      "steps_to_target": {
+        "values": [
+          null,
+          null,
+          null
+        ],
+        "reached": 0,
+        "iqm": null,
+        "ci95": null
+      },
+      "median_distance": 0.035758573208230574,
+      "wall_time_s": 655.0333333333334,
+      "steps_per_s": 91.60495290614615,
+      "commits": [
+        "805a7885edccf42680573c45831cc75fe9938a5d"
+      ]
+    },
+    "algo=td3, steps=60000": {
+      "runs": [
+        "probe-algo-td3-s0",
+        "probe-algo-td3-s1",
+        "probe-algo-td3-s2"
+      ],
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "conclusive": true,
+      "success": {
+        "values": [
+          0.11,
+          0.1,
+          0.02
+        ],
+        "iqm": 0.07666666666666667,
+        "ci95": [
+          0.02,
+          0.11
+        ]
+      },
+      "steps_to_target": {
+        "values": [
+          null,
+          null,
+          null
+        ],
+        "reached": 0,
+        "iqm": null,
+        "ci95": null
+      },
+      "median_distance": 0.052456484602238035,
+      "wall_time_s": 619.1333333333333,
+      "steps_per_s": 96.91934099286259,
+      "commits": [
+        "805a7885edccf42680573c45831cc75fe9938a5d"
+      ]
+    }
+  },
+  "group_table": "| Group | Seeds | Benchmark success, IQM [95 % CI] | Steps to 90 % eval success, IQM [95 % CI] | Median final distance | Wall time (mean) | Env steps/s |\n|---|---|---|---|---|---|---|\n| `algo=sac, steps=300000` | 0 | 91 %, not conclusive (1 seed) | 240k | 0.78 cm | 46.2 min | 108 |\n| `algo=sac, steps=60000` | 0, 1, 2 | 21 % [14, 26] | 0 of 3 seeds reached it | 3.58 cm | 10.9 min | 92 |\n| `algo=td3, steps=60000` | 0, 1, 2 | 8 % [2, 11] | 0 of 3 seeds reached it | 5.25 cm | 10.3 min | 97 |",
+  "comparisons": [
+    {
+      "x": "algo=sac, steps=60000",
+      "y": "algo=td3, steps=60000",
+      "p": 1.0,
+      "ci95": [
+        1.0,
+        1.0
+      ],
+      "verdict": "algo=sac, steps=60000 is better"
+    }
+  ],
+  "runs": [
+    {
+      "name": "reach-sac-s0-300k",
+      "group": "algo=sac, steps=300000",
+      "seed": 0,
+      "which": "best",
+      "success": 0.91,
+      "ci95": [
+        0.837737871472837,
+        0.9519274599974348
+      ],
+      "median_distance": 0.007752236901301113,
+      "steps_to_target": 240000,
+      "wall_time_s": 2772.3,
+      "steps_per_s": 108.21339681852612,
+      "status": "validated",
+      "git": {
+        "so101-rl": "805a7885edccf42680573c45831cc75fe9938a5d",
+        "so101-core": "8055d0e854baa80f496a0b4af4c62bb3b8b0eb11"
+      }
+    },
+    {
+      "name": "probe-algo-sac-s0",
+      "group": "algo=sac, steps=60000",
+      "seed": 0,
+      "which": "best",
+      "success": 0.23,
+      "ci95": [
+        0.15843265880303448,
+        0.3215438302287378
+      ],
+      "median_distance": 0.035758573208230574,
+      "steps_to_target": null,
+      "wall_time_s": 652.2,
+      "steps_per_s": 91.99632014719411,
+      "status": "trained",
+      "git": {
+        "so101-rl": "805a7885edccf42680573c45831cc75fe9938a5d",
+        "so101-core": "8055d0e854baa80f496a0b4af4c62bb3b8b0eb11"
+      }
+    },
+    {
+      "name": "probe-algo-sac-s1",
+      "group": "algo=sac, steps=60000",
+      "seed": 1,
+      "which": "best",
+      "success": 0.14,
+      "ci95": [
+        0.08526343659939134,
+        0.22137188210963837
+      ],
+      "median_distance": 0.04852686230103354,
+      "steps_to_target": null,
+      "wall_time_s": 650.1,
+      "steps_per_s": 92.29349330872174,
+      "status": "trained",
+      "git": {
+        "so101-rl": "805a7885edccf42680573c45831cc75fe9938a5d",
+        "so101-core": "8055d0e854baa80f496a0b4af4c62bb3b8b0eb11"
+      }
+    },
+    {
+      "name": "probe-algo-sac-s2",
+      "group": "algo=sac, steps=60000",
+      "seed": 2,
+      "which": "best",
+      "success": 0.26,
+      "ci95": [
+        0.18404698464748132,
+        0.3537098944918718
+      ],
+      "median_distance": 0.031206366148971522,
+      "steps_to_target": null,
+      "wall_time_s": 662.8,
+      "steps_per_s": 90.52504526252264,
+      "status": "trained",
+      "git": {
+        "so101-rl": "805a7885edccf42680573c45831cc75fe9938a5d",
+        "so101-core": "8055d0e854baa80f496a0b4af4c62bb3b8b0eb11"
+      }
+    },
+    {
+      "name": "probe-algo-td3-s0",
+      "group": "algo=td3, steps=60000",
+      "seed": 0,
+      "which": "best",
+      "success": 0.11,
+      "ci95": [
+        0.06254196357064568,
+        0.18631296503080313
+      ],
+      "median_distance": 0.052456484602238035,
+      "steps_to_target": null,
+      "wall_time_s": 616.5,
+      "steps_per_s": 97.32360097323601,
+      "status": "trained",
+      "git": {
+        "so101-rl": "805a7885edccf42680573c45831cc75fe9938a5d",
+        "so101-core": "8055d0e854baa80f496a0b4af4c62bb3b8b0eb11"
+      }
+    },
+    {
+      "name": "probe-algo-td3-s1",
+      "group": "algo=td3, steps=60000",
+      "seed": 1,
+      "which": "best",
+      "success": 0.1,
+      "ci95": [
+        0.0552291370606751,
+        0.17436566150491345
+      ],
+      "median_distance": 0.05231915337135283,
+      "steps_to_target": null,
+      "wall_time_s": 627.7,
+      "steps_per_s": 95.58706388402102,
+      "status": "trained",
+      "git": {
+        "so101-rl": "805a7885edccf42680573c45831cc75fe9938a5d",
+        "so101-core": "8055d0e854baa80f496a0b4af4c62bb3b8b0eb11"
+      }
+    },
+    {
+      "name": "probe-algo-td3-s2",
+      "group": "algo=td3, steps=60000",
+      "seed": 2,
+      "which": "best",
+      "success": 0.02,
+      "ci95": [
+        0.00550196755016235,
+        0.07001179072854388
+      ],
+      "median_distance": 0.06968872639626411,
+      "steps_to_target": null,
+      "wall_time_s": 613.2,
+      "steps_per_s": 97.84735812133071,
+      "status": "trained",
+      "git": {
+        "so101-rl": "805a7885edccf42680573c45831cc75fe9938a5d",
+        "so101-core": "8055d0e854baa80f496a0b4af4c62bb3b8b0eb11"
+      }
+    }
+  ],
+  "baseline": null
+}
