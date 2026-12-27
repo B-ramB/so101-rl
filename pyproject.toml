@@ -4,6 +4,7 @@ version = "0.1.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "gymnasium>=1.1",
+    "matplotlib>=3.9",
     "pyyaml>=6.0",
     "rerun-sdk>=0.40",
     "so101-core[sim]",
