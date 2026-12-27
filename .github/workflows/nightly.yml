@@ -1,0 +1,64 @@
+name: Nightly regression check
+
+# Every night (and by hand from the Actions tab): train the 60k SAC reach probe on the CPU, benchmark it on 100 held-out
+# episodes and fail when its success falls below tests/baselines/reach_probe.json. A deliberate change that moves the
+# probe is accepted with `so101-rl-report <3 seed runs> --baseline tests/baselines/reach_probe.json --update-baseline`
+# (docs/reports.md#the-nightly-regression-check).
+on:
+  schedule:
+    - cron: "17 3 * * *"  # 03:17 UTC
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: so101-rl
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: so101-rl
+
+      # As in ci.yml: so101-core is installed from ../so101-core.
+      - uses: actions/checkout@v4
+        with:
+          repository: B-ramB/so101-core
+          path: so101-core
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: so101-rl/uv.lock
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - uses: actions/cache@v4
+        with:
+          path: so101-rl/so101_config/urdf
+          key: so101-urdfs-v1
+
+      - name: Fetch URDFs
+        run: uv run so101-fetch-urdfs
+
+      # The probe of docs/training.md, with the settings the baseline was measured with (seed 0).
+      - name: Train the probe (60k SAC steps, CPU) and benchmark it
+        run: >
+          uv run so101-rl-train --steps 60000 --seed 0 --device cpu --name nightly-probe --no-rerun --benchmark 100
+          --tag nightly --notes "nightly regression check, run ${{ github.run_id }}"
+
+      - name: Check it against the baseline
+        run: uv run so101-rl-report runs/nightly-probe --name nightly --title "Nightly probe" --baseline tests/baselines/reach_probe.json
+
+      - name: Upload the run and the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-probe-${{ github.run_id }}
+          path: |
+            so101-rl/runs/nightly-probe
+            so101-rl/reports/nightly
+          if-no-files-found: warn
+          retention-days: 30

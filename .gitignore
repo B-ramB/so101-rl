@@ -224,3 +224,5 @@ __marimo__/
 
 # Training runs: checkpoints and TensorBoard logs
 runs/
+# so101-rl-report output; `--keep` copies a report to docs/results/ to commit it
+reports/

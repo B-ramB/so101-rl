@@ -1,18 +1,29 @@
-"""Statistics for evaluating policies: the success-rate interval and summaries of per-episode values.
+"""Statistics for evaluating policies: the success-rate interval, summaries of per-episode values, and comparisons
+over a few seeds.
 
     wilson_interval(92, 100)                  # (0.850, 0.959): the 95 % interval of a 92 % success rate
     describe([0.01, 0.02, None], ("mean", "p90"))   # {"mean": 0.015, "p90": 0.019, "n": 2}
+    iqm([0.94, 0.90, 0.97, 0.41])             # 0.92: the mean of the middle half, robust to one bad seed
+    bootstrap_ci([0.94, 0.90, 0.97])          # (0.90, 0.97): a 95 % interval of the IQM over the seeds
+    probability_of_improvement(x, y)          # P(a run of X scores higher than a run of Y)
 
-Pure numpy, so the benchmark (`so101_rl.evaluate`) and later the reports (#20) share one definition.
+Over seeds, `so101-rl-report` follows the recommendations for few runs of Agarwal et al., "Deep Reinforcement
+Learning at the Edge of the Statistical Precipice" (NeurIPS 2021, the rliable library): the interquartile mean
+instead of the mean, percentile bootstrap intervals, and the probability of improvement instead of a p-value.
+
+Pure numpy, so the benchmark (`so101_rl.evaluate`) and the reports (`so101_rl.report`) share one definition.
 """
 
 import math
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 
 import numpy as np
 
 Z_95 = 1.959963984540054  # the two-sided 95 % quantile of the standard normal
 STATS = ("mean", "median", "p90", "max", "min")
+MIN_SEEDS = 3  # fewer runs per group: no interval, "not conclusive"
+BOOTSTRAP_SAMPLES = 10_000
+BOOTSTRAP_SEED = 0
 
 
 def wilson_interval(successes: int, n: int, z: float = Z_95) -> tuple[float, float]:
@@ -62,3 +73,56 @@ def describe(values: Iterable[float | None], stats: Sequence[str] = ("mean",)) -
             result[stat] = float(present.min())
     result["n"] = int(present.size)
     return result
+
+
+def iqm(values: Iterable[float]) -> float:
+    """The interquartile mean: the mean after cutting int(n / 4) values from each end (scipy's `trim_mean(x, 0.25)`,
+    as rliable). With 3 values nothing is cut and it is the mean; with 4-7 the lowest and highest go."""
+    data = np.sort(np.asarray(list(values), dtype=np.float64))
+    if data.size == 0:
+        raise ValueError("iqm of no values")
+    cut = data.size // 4
+    return float(data[cut : data.size - cut].mean())
+
+
+def bootstrap_ci(
+    values: Sequence[float],
+    statistic: Callable[[np.ndarray], float] = iqm,
+    confidence: float = 0.95,
+    samples: int = BOOTSTRAP_SAMPLES,
+    seed: int = BOOTSTRAP_SEED,
+) -> tuple[float, float]:
+    """A percentile bootstrap interval of `statistic` over `values` (one per run): resample the runs with replacement
+    `samples` times. Seeded, so the same values give the same interval."""
+    data = np.asarray(values, dtype=np.float64)
+    if data.size == 0:
+        raise ValueError("bootstrap_ci of no values")
+    rng = np.random.default_rng(seed)
+    draws = data[rng.integers(0, data.size, size=(samples, data.size))]
+    estimates = np.array([statistic(row) for row in draws])
+    tail = (1.0 - confidence) / 2 * 100
+    lower, upper = np.percentile(estimates, [tail, 100 - tail])
+    return float(lower), float(upper)
+
+
+def _improvement(x: np.ndarray, y: np.ndarray) -> float:
+    greater = (x[:, None] > y[None, :]).mean()
+    ties = (x[:, None] == y[None, :]).mean()
+    return float(greater + 0.5 * ties)
+
+
+def probability_of_improvement(
+    x: Sequence[float], y: Sequence[float], samples: int = BOOTSTRAP_SAMPLES, seed: int = BOOTSTRAP_SEED
+) -> dict[str, float | list[float]]:
+    """P(X > Y): how likely a run of X scores higher than a run of Y, over every pair of runs (a tie counts half), with a
+    95 % bootstrap interval (both groups resampled). 0.5 means no difference; the interval excluding 0.5 means one
+    is better. Returns {"p": ..., "ci95": [lower, upper]}."""
+    a, b = np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64)
+    if a.size == 0 or b.size == 0:
+        raise ValueError("probability_of_improvement needs values in both groups")
+    rng = np.random.default_rng(seed)
+    estimates = np.array(
+        [_improvement(a[rng.integers(0, a.size, a.size)], b[rng.integers(0, b.size, b.size)]) for _ in range(samples)]
+    )
+    lower, upper = np.percentile(estimates, [2.5, 97.5])
+    return {"p": _improvement(a, b), "ci95": [float(lower), float(upper)]}
