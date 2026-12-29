@@ -125,7 +125,8 @@ distances = run_policy(robot, model, io, goals, settings["control_hz"], settings
 
 `run_policy` connects the follower, resets `io` to the first observation, runs each goal for `seconds_per_goal`
 (`model.predict(obs, deterministic=True)` → `follower.send_action(io.act(action))`), paces the loop in real time
-unless `realtime=False`, and disconnects at the end, after Ctrl+C, or after an error (which it then raises). It returns
+unless `realtime=False` (it waits between sending a command and reading the arm, so the arm has moved on the command
+for a control step, as in training), and disconnects at the end, after Ctrl+C, or after an error (which it then raises). It returns
 the final tip-to-goal distance (m) of each finished goal. `return_step=RETURN_STEP` (0.03 rad) first moves the arm
 slowly to its rest pose (`move_slowly`), as the command does; without it, `SafeFollower.disconnect` moves there at
 `max_step` per command. `on_goal(i, goal)` and `on_result(i, goal, distance)` are

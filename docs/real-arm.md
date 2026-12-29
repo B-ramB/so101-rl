@@ -58,7 +58,7 @@ Do these once, in order, before the first `--real` run.
 |---|---|
 | The arm | `SafeFollower(RealFollower)`, built as `so101-teleop` builds it: `so101_config/arm_config.json`, the calibration, the joint mapping in `visualization.json`; no camera |
 | The limits | the current `so101_config/safety.json`, with the task workspace from the run's `env_kwargs` |
-| The loop | `run_policy`, the same as in the sim ([play.md](play.md#from-python)), paced in real time at the run's `control_hz` (30 Hz) |
+| The loop | `run_policy`, the same as in the sim ([play.md](play.md#from-python)), paced in real time at the run's `control_hz` (30 Hz). Each step sends a command, waits out the control step, then reads the arm, so the policy sees the arm as in training: after it moved on the command |
 | Per goal | `--seconds` (default the run's `episode_s`, 4 s); the arm moves on from where it is |
 | Printed per goal | the goal, the tip from forward kinematics of the measured joints, and their distance |
 | At the end | the arm moves to `rest_pose` at 0.03 rad per step (about 0.9 rad/s at 30 Hz), all joints arriving together, then the torque goes off. Without a `rest_pose` it moves back to the pose it started in |
@@ -110,8 +110,8 @@ This sends the commands from a recorded `--real` run to the simulated arm again,
   When both are small, the arm is where the policy sent it, and the cause is in the policy's commands.
 - The simulated servos hardly sag: 0.2 mm at the tip on the six goals below. Stiffness ± 20 % changes that by 0.04 mm.
   In the sim, a sag of 8 mm takes servos about 40 times softer (kp 24 instead of 998).
-- The lag on the real arm includes about one control step (33 ms) that is not the servos': the loop reads the real arm
-  right after sending a command, but the sim only after it has moved for that step.
+- Both lags count from the same moment: the loop reads the real arm one control step after sending a command, as the
+  sim does. Recordings made before that (#29) show about 33 ms more lag on the real arm that is not the servos'.
 - A goal marked `*` ended while the command was still moving. It is not in the mean.
 - Like the distances, this comes from the measured joint angles. It does not show a calibration or joint offset error.
 
@@ -140,5 +140,8 @@ known weak spot of these policies. No goal was measured with a ruler yet.
   differ by 0.2 cm or less.
 - These distances come from the measured joint angles, so they do not show an error in the calibration or the joint
   offsets. Only the ruler does.
+- Both runs read the arm right after sending each command, one control step earlier than in training (fixed in #29).
+  In the sim, that timing made no measurable difference: over 100 random goals the two policies reached 93 % and 84 %
+  with it, 91 % and 87 % without, and the tip height changed by less than 0.5 mm. So it does not explain the 0.8 cm.
 
 Target (#6): at least 3 goals reached within 2 cm.

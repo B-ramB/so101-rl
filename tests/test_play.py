@@ -15,6 +15,7 @@ import sys
 import time
 from dataclasses import replace
 
+import mujoco
 import numpy as np
 import pytest
 import rerun as rr
@@ -366,6 +367,84 @@ def test_realtime_paces_the_loop(urdf, limits):
     start = time.perf_counter()
     run_policy(robot, RandomPolicy(), io, random_goals(io, seed=0, n=1), 30, 0.3, realtime=True)
     assert time.perf_counter() - start >= 0.3
+
+
+class FakeClock:
+    """Stands in for the `time` module in so101_rl.policy: sleeping moves the clock on at once."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def perf_counter(self) -> float:
+        return self.now
+
+    monotonic = perf_counter
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+class ClockFollower(MujocoFollower):
+    """Moves with the clock, as the real arm does. `MujocoFollower` moves inside `send_action`: it only waits here."""
+
+    def __init__(self, clock: FakeClock, **kwargs):
+        super().__init__(scene=install_scene(SCENE), **kwargs)
+        self.clock = clock
+        self.moved_until = 0.0
+
+    def _move(self) -> None:
+        steps = round((self.clock.now - self.moved_until) / self.model.opt.timestep)
+        if steps > 0:
+            mujoco.mj_step(self.model, self.data, nstep=steps)
+            self.moved_until = self.clock.now
+
+    def send_action(self, action):
+        self._move()
+        for key, value in action.items():
+            self.data.ctrl[self.model.actuator(key.removesuffix(".pos")).id] = value
+        return dict(action)
+
+    def get_observation(self):
+        self._move()
+        return super().get_observation()
+
+
+@pytest.mark.sim
+def test_the_real_arm_is_read_after_it_moved_as_in_the_sim(urdf, limits, monkeypatch):
+    """An arm that moves with the clock gives the policy the observations it gets in the sim, and in training: one
+    control step after each command, not right after it (#29)."""
+
+    def play(robot, realtime: bool) -> list[PolicyStep]:
+        io = make_reach_io(reach_settings(REACH_CONFIG), limits)
+        steps: list[PolicyStep] = []
+        # 50 Hz: a period of exactly 10 physics steps. Two goals: also across the change of goal.
+        goals = random_goals(io, seed=0, n=2)
+        run_policy(SafeFollower(robot, limits), RandomPolicy(), io, goals, 50, 0.5, realtime, on_step=steps.append)
+        return steps
+
+    in_sim = play(MujocoFollower(control_hz=50, scene=install_scene(SCENE)), realtime=False)
+    clock = FakeClock()
+    monkeypatch.setattr(policy, "time", clock)
+    on_clock = play(ClockFollower(clock, control_hz=50), realtime=True)
+    assert clock.now == pytest.approx(1.0)  # 2 goals x 0.5 s
+    np.testing.assert_allclose([s.obs for s in on_clock], [s.obs for s in in_sim], atol=1e-6)
+
+
+@pytest.mark.sim
+def test_a_slow_step_does_not_slow_the_loop_down(urdf, limits, monkeypatch):
+    """Reading the arm, the policy and the recording take part of the period; they are not added to it."""
+    clock = FakeClock()
+    monkeypatch.setattr(policy, "time", clock)
+    io = make_reach_io(reach_settings(REACH_CONFIG), limits)
+    times = []
+
+    def record(step):
+        times.append(clock.now)
+        clock.now += 0.008
+
+    robot = SafeFollower(ClockFollower(clock, control_hz=50), limits)
+    run_policy(robot, RandomPolicy(), io, random_goals(io, seed=0, n=1), 50, 0.5, True, on_step=record)
+    np.testing.assert_allclose(np.diff(times), 0.02)
 
 
 @pytest.mark.sim
