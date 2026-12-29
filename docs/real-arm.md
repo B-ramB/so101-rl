@@ -92,10 +92,28 @@ steps where SafeFollower changed a command. Next to it is the Rerun recording of
 
 ## Results
 
-The first hardware run is still to do. Fill in this table from the printed tips and your ruler:
+Two 300k SAC runs with the same settings, played on the same six goals (`best` model, 4 s per goal). The sixth goal is a
+known weak spot of these policies. No goal was measured with a ruler yet.
 
-| Date | Run | Goal (m) | Tip from FK (m) | Distance (cm) | Ruler (cm) | Notes |
-|---|---|---|---|---|---|---|
-| | | | | | | |
+| Date | Run | Goal (m) | Tip from FK (m) | Distance (cm) | Sim distance (cm) | Ruler (cm) | Notes |
+|---|---|---|---|---|---|---|---|
+| 2026-12-29 | `reach-sac-s0-300k` | 0.25, 0.10, 0.20 | 0.251, 0.099, 0.196 | 0.4 | 0.5 |  | reached |
+| 2026-12-29 | `reach-sac-s0-300k` | 0.30, 0.00, 0.10 | 0.298, -0.003, 0.096 | 0.6 | 0.3 |  | reached |
+| 2026-12-29 | `reach-sac-s0-300k` | 0.30, -0.20, 0.10 | 0.298, -0.202, 0.095 | 0.5 | 0.3 |  | reached |
+| 2026-12-29 | `reach-sac-s0-300k` | 0.25, 0.10, 0.10 | 0.248, 0.101, 0.090 | 1.0 | 0.4 |  | reached |
+| 2026-12-29 | `reach-sac-s0-300k` | 0.35, 0.10, 0.15 | 0.356, 0.101, 0.139 | 1.2 | 0.5 |  | reached |
+| 2026-12-29 | `reach-sac-s0-300k` | 0.15, 0.10, 0.05 | 0.136, 0.124, 0.056 | 2.8 | 3.0 |  | missed |
+| 2026-12-29 | `reach-sac-s0-20261228-180010` | 0.25, 0.10, 0.20 | 0.258, 0.090, 0.190 | 1.6 | 1.5 |  | reached |
+| 2026-12-29 | `reach-sac-s0-20261228-180010` | 0.30, 0.00, 0.10 | 0.314, 0.000, 0.097 | 1.5 | 2.0 |  | reached |
+| 2026-12-29 | `reach-sac-s0-20261228-180010` | 0.30, -0.20, 0.10 | 0.306, -0.200, 0.089 | 1.3 | 0.7 |  | reached |
+| 2026-12-29 | `reach-sac-s0-20261228-180010` | 0.25, 0.10, 0.10 | 0.254, 0.104, 0.097 | 0.6 | 0.4 |  | reached |
+| 2026-12-29 | `reach-sac-s0-20261228-180010` | 0.35, 0.10, 0.15 | 0.357, 0.107, 0.153 | 1.1 | 1.4 |  | reached |
+| 2026-12-29 | `reach-sac-s0-20261228-180010` | 0.15, 0.10, 0.05 | 0.170, 0.112, 0.052 | 2.3 | 2.5 |  | missed |
+
+- Both runs reached 5 of 6 goals. `SafeFollower` never held the arm.
+- Per goal, the real tip ended on average 0.8 cm lower than in the sim (0.3 to 1.3 cm). Sideways and forward the averages
+  differ by 0.2 cm or less.
+- These distances come from the measured joint angles, so they do not show an error in the calibration or the joint
+  offsets. Only the ruler does.
 
 Target (#6): at least 3 goals reached within 2 cm.
