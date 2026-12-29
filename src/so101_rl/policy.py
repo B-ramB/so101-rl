@@ -218,9 +218,11 @@ def run_policy(
         reset to the first observation, so the first step starts where the arm is.
     goals: tip positions (m, base frame), e.g. `random_goals(io)`. Each gets `seconds_per_goal`. Nothing is reset
         between goals: the arm moves on from where it is, as the real arm does.
-    Per step: `model.predict(obs, deterministic=True)` -> `follower.send_action(io.act(action))` -> observe.
-    realtime: pace the loop at `control_hz`, as so101-core's `run_teleop_loop` does. False runs as fast as the
-        follower allows (the sim without a viewer).
+    Per step: `model.predict(obs, deterministic=True)` -> `follower.send_action(io.act(action))` -> wait -> observe.
+    realtime: pace the loop at `control_hz`. The wait comes before the observation, so the arm has moved on the command
+        for a control step when the policy sees it, as in training: `MujocoFollower` moves inside `send_action`. (An
+        arm read right after sending has not moved yet: the policy would act one step late.) False doesn't wait: as
+        fast as the follower allows, for the sim without a viewer.
     on_goal(i, goal): called before goal i, e.g. to move the sim's goal marker. on_result(i, goal, distance): after it.
     on_step(PolicyStep): after every step, e.g. to plot what the policy asked for against what the arm did.
     return_step: at the end, first move the arm slowly to its rest pose (`limits.rest_pose` of a `SafeFollower`; the
@@ -252,20 +254,21 @@ def _run_policy(
             goal = np.asarray(goal, dtype=np.float64)
             if on_goal is not None:
                 on_goal(i, goal)
+            read_at = time.perf_counter()
             obs = io.observe(follower.get_observation(), goal)
             for _ in range(steps):
-                start = time.perf_counter()
                 action, _ = model.predict(obs, deterministic=True)
                 requested = io.act(action)
                 sent = follower.send_action(requested)
+                if realtime:  # the arm moves on the command first, then it is read: what the policy trained with
+                    time.sleep(max(read_at + period - time.perf_counter(), 0.0))
+                    read_at = time.perf_counter()
                 measured = follower.get_observation()
                 obs = io.observe(measured, goal)
                 if on_step is not None:
                     distance = float(np.linalg.norm(goal - io.ee))
                     on_step(PolicyStep(count, i, goal, np.asarray(action), requested, sent, measured, obs, distance))
                 count += 1
-                if realtime:
-                    time.sleep(max(period - (time.perf_counter() - start), 0.0))
             distance = float(np.linalg.norm(goal - io.ee))
             distances.append(distance)
             if on_result is not None:
