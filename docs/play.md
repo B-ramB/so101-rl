@@ -35,14 +35,15 @@ Moving the arm slowly to its rest pose (Ctrl+C to skip)...
 | `--goal X Y Z` | none | a goal for the tip in m, base frame; repeat for more. Replaces the random goals and `-n`. Checked before anything moves ([which goals are accepted](real-arm.md#which-goals-are-accepted)) |
 | `--min-height` | 0.05 | the lowest `--goal` z in m; can only raise the run's goal region |
 | `--measure` | off | `--real`: ask for a ruler measurement after each goal, for the validation record |
-| `--no-record` | off | don't write the validation record of a `--goal` run (`validation/{sim,real}_<date>.json`, [runs.md](runs.md#validation-records)) |
+| `--no-record` | off | don't write the validation record of a `--goal` run and its Rerun recording (`validation/{sim,real}_<date>.json` and `.rrd`, [runs.md](runs.md#validation-records)) |
 | `--final` | off | play `model.zip` (the end of training) instead of `best/best_model.zip` (best eval reward). Without a best model the final one plays |
 | `-n`, `--episodes` | 10 | goals to reach; 0 for no end |
 | `--seconds` | the run's `episode_s` (4 s) | time per goal |
 | `--seed` | none | seed for the goals: the same seed gives the same goals. Without it they differ every time |
 | `--no-viewer` | off | no MuJoCo viewer and no real-time pacing: the sim runs as fast as it can (not with `--real`) |
 | `--rerun` | off | open Rerun and plot each step live, in real time (see [Watching in Rerun](#watching-in-rerun)) |
-| `--save FILE.rrd` | none | write the same Rerun recording to a file; works with `--no-viewer` |
+| `--save FILE.rrd` | with `--goal`: next to the validation record | write the same Rerun recording to a file; works with `--no-viewer` |
+| `--no-save` | off | don't write the Rerun recording of a `--goal` run; the validation record is still written. With `--rerun` you still see it live |
 
 ## What runs
 
@@ -66,7 +67,8 @@ move, and the torque goes off where the arm is. `uv run` delivers one Ctrl+C twi
 ## Watching in Rerun
 
 `--rerun` opens Rerun next to the MuJoCo viewer; `--save run.rrd` writes the same recording to a file, also without a
-viewer (`uv run rerun run.rrd` opens it later). Both use so101-core's Rerun visualizer, the one `so101-teleop` uses,
+viewer (`uv run rerun run.rrd` opens it later). A `--goal` run writes one by default, next to its validation
+record ([runs.md](runs.md#validation-records)). Both use so101-core's Rerun visualizer, the one `so101-teleop` uses,
 so the arm and the joint plots look the same as there:
 
 - **The arm**: the follower model, at the measured joints.

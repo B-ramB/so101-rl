@@ -742,6 +742,11 @@ def test_cli_real_writes_a_validation_record(urdf, tmp_path, monkeypatch, capsys
     assert record["safety"]["limits"]["workspace"]["z_min"] == 0.01
     # conftest's SO101_HOME has no arm_config.json: the calibration is unknown, not an error
     assert record["hardware"]["calibration"] is None and record["hardware"]["joint_mapping"]["path"]
+    # the Rerun recording of the same steps, without --rerun or --save
+    rrd = path.with_suffix(".rrd")
+    assert record["rerun"] == f"validation/{rrd.name}" and f"uv run rerun {rrd}" in out
+    data = scalars(rrd)
+    assert len(data["/task/distance"]) == 3 * 9 and len(data["/joints/elbow_flex/position/measured"]) == 3 * 9
     assert set(record["git"]) == {"so101-rl", "so101-core"}
 
     row = read_run(run)
@@ -765,3 +770,43 @@ def test_cli_sim_goals_write_a_sim_record(urdf, tmp_path, monkeypatch, capsys):
     cli.main([str(run), "--no-viewer", "--seconds", "0.3", "--no-record", *goal_args()])
     cli.main([str(run), "--no-viewer", "--seconds", "0.3", "-n", "1"])  # random goals: no record
     assert len(list((run / "validation").glob("*.json"))) == 1
+    assert [p.name for p in (run / "validation").glob("*.rrd")] == [path.with_suffix(".rrd").name]
+
+
+@pytest.mark.sim
+def test_cli_save_moves_the_recording_of_a_record(urdf, tmp_path):
+    run = untrained_run(tmp_path / "untrained", SafetyLimits.load())
+    rrd = tmp_path / "elsewhere.rrd"
+    cli.main([str(run), "--no-viewer", "--seconds", "0.3", "--save", str(rrd), *goal_args()])
+    [path] = (run / "validation").iterdir()  # only the record
+    assert json.loads(path.read_text())["rerun"] == str(rrd) and rrd.is_file()
+
+
+@pytest.mark.sim
+def test_cli_no_save_keeps_only_the_record(urdf, tmp_path, capsys):
+    run = untrained_run(tmp_path / "untrained", SafetyLimits.load())
+    cli.main([str(run), "--no-viewer", "--seconds", "0.3", "--no-save", *goal_args()])
+    [path] = (run / "validation").iterdir()
+    record = json.loads(path.read_text())
+    assert path.suffix == ".json" and record["rerun"] is None and record["summary"]["goals"] == 3
+    assert "Open it with" not in capsys.readouterr().out
+
+
+def test_cli_save_and_no_save_exclude_each_other(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["runs/x", "--save", "a.rrd", "--no-save"])
+    assert "not allowed with argument" in capsys.readouterr().err
+
+
+@pytest.mark.sim
+def test_cli_leaves_no_empty_recording_when_the_arm_does_not_connect(urdf, tmp_path, monkeypatch):
+    class Unplugged(Recording):
+        def connect(self):
+            raise ConnectionError("no arm")
+
+    run = untrained_run(tmp_path / "untrained", SafetyLimits.load())
+    monkeypatch.setattr(cli, "real_follower", Unplugged)
+    monkeypatch.setattr("builtins.input", answers("y"))
+    with pytest.raises(ConnectionError, match="no arm"):
+        cli.main([str(run), "--real", *goal_args()])
+    assert list((run / "validation").iterdir()) == []

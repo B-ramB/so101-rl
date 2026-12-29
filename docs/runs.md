@@ -140,7 +140,17 @@ uv run so101-rl-play runs/<name> --real --goal 0.25 0 0.15 --goal 0.2 0.1 0.12 -
 ```
 
 The same `--goal` flags in the sim and on the arm give two records with the same goals, for a comparison goal by
-goal. A real record makes the run `real-tested`, and the registry shows the newest one. `--no-record` skips writing.
+goal. A real record makes the run `real-tested`, and the registry shows the newest one.
+
+Each record comes with a Rerun recording of every step under the same name, `.rrd` instead of `.json`: the arm, the
+joint plots and the Policy tab ([play.md](play.md#watching-in-rerun)). Open a sim and a real one together to compare them:
+
+```bash
+uv run rerun runs/<name>/validation/sim_<date>.rrd runs/<name>/validation/real_<date>.rrd
+```
+
+`--save FILE.rrd` writes the recording elsewhere, `--no-save` skips it, and `--no-record` skips both files. A run
+stopped before its first goal finished has no record, only the recording of the steps it did.
 
 ```
 runs/<name>/validation/real_20261222-153000.json
@@ -155,6 +165,7 @@ runs/<name>/validation/real_20261222-153000.json
   "safety": {"path": "so101_config/safety.json", "sha256": "...", "limits": {...}, "task_workspace": null},
   "hardware": {"arm_config": {...}, "calibration": {"path": ..., "sha256": ..., "follower_id": ...},
                "joint_mapping": {"path": "so101_config/visualization.json", "sha256": ...}},
+  "rerun": "validation/real_20261222-153000.rrd",
   "git": {...}, "versions": {...}
 }
 ```
@@ -167,3 +178,4 @@ runs/<name>/validation/real_20261222-153000.json
 | `safety.held_steps` | of those, steps held at the workspace boundary |
 | `safety` (top level) | the `safety.json` used: its hash and its limits, plus the run's task workspace |
 | `hardware` | real arm only: hashes of `arm_config.json`, the follower's calibration file and `visualization.json` (the joint mapping), so a changed calibration shows |
+| `rerun` | the Rerun recording of the same steps, relative to the run folder. null with `--no-save`; records from before 2026-12-29 don't have it |
