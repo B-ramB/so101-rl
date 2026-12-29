@@ -20,8 +20,9 @@ moves: inside the region the run trained on (x >= 0.05, z >= --min-height, 0.12 
 workspace of safety.json. --real needs --goal and asks before the arm moves; see docs/real-arm.md.
 
 With --goal the run is recorded in the run folder: validation/real_<date>.json (--real; the run becomes
-real-tested) or validation/sim_<date>.json, for a sim/real comparison per goal (docs/runs.md). --measure asks for a
-ruler measurement after each goal on the real arm.
+real-tested) or validation/sim_<date>.json, for a sim/real comparison per goal (docs/runs.md). Every step is next to it
+as a Rerun recording with the same name (.rrd; --save writes it elsewhere, --no-save skips it, --no-record skips both).
+--measure asks for a ruler measurement after each goal on the real arm.
 
 --rerun / --save use so101-core's Rerun Visualizer: per joint what the policy sent to SafeFollower, what SafeFollower
 sent on and what the arm measured, as positions and velocities, plus the sim's reported velocity and effort. A Policy
@@ -58,7 +59,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--measure", action="store_true", help="--real: ask for a ruler measurement of each goal, for the record"
     )
-    parser.add_argument("--no-record", action="store_true", help="don't write the validation record of --goal runs")
+    parser.add_argument(
+        "--no-record",
+        action="store_true",
+        help="don't write the validation record and its Rerun recording of --goal runs",
+    )
     parser.add_argument(
         "--min-height",
         type=float,
@@ -73,7 +78,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, help="seed for the goals (default: different goals every time)")
     parser.add_argument("--no-viewer", action="store_true", help="no MuJoCo viewer: run as fast as possible (sim only)")
     parser.add_argument("--rerun", action="store_true", help="also watch it in Rerun, in real time (see above)")
-    parser.add_argument("--save", type=Path, help="write the Rerun recording to this .rrd file")
+    saving = parser.add_mutually_exclusive_group()
+    saving.add_argument("--save", type=Path, help="write the Rerun recording to this .rrd file")
+    saving.add_argument(
+        "--no-save",
+        action="store_true",
+        help="don't write the Rerun recording of --goal runs, only the validation record",
+    )
     return parser
 
 
@@ -150,7 +161,9 @@ def play(args: argparse.Namespace) -> list[float]:
 
     run, real = args.run, args.real
     viewer = not real and not args.no_viewer
-    record = args.rerun or args.save is not None
+    keep = bool(args.goal) and not args.no_record  # the validation record
+    auto_save = keep and args.save is None and not args.no_save  # its Rerun recording, next to it
+    record = args.rerun or args.save is not None or auto_save
     if not (run / "config.json").is_file():
         sys.exit(f"No run at {run}: it has no config.json.")
     best = not args.final and model_path(run, best=True).is_file()
@@ -203,11 +216,14 @@ def play(args: argparse.Namespace) -> list[float]:
         # joint_state: the sim also reports joint velocities and efforts, for the Rerun plots.
         sim = follower = MujocoFollower(control_hz=hz, viewer=viewer, scene=install_scene(SCENE), joint_state=record)
     robot = SafeFollower(follower, limits, workspace=settings["workspace"])
-    recorder = None
-    if args.goal and not args.no_record:
+    recorder, save = None, args.save
+    if keep:
         from so101_rl.validation import ValidationRecorder, ask_ruler_cm
 
         recorder = ValidationRecorder(robot, success_m, ask_ruler=ask_ruler_cm if args.measure else None)
+        if auto_save:
+            save = recorder.path(run, "real" if real else "sim", ".rrd")
+            save.parent.mkdir(exist_ok=True)
 
     visualizer = log = None
     if record:
@@ -220,10 +236,12 @@ def play(args: argparse.Namespace) -> list[float]:
             command_label="policy",
             app_id="so101_rl_play",
             spawn=args.rerun,
-            save=args.save,
+            save=save,
             extra_views=play_views(),
         )
         log = PolicyLog(visualizer, success_m)
+
+    stepped = False  # whether the recording has any step in it
 
     def on_goal(i, goal) -> None:
         if sim is not None:
@@ -232,6 +250,8 @@ def play(args: argparse.Namespace) -> list[float]:
             log.goal(i, goal)
 
     def on_step(step) -> None:
+        nonlocal stepped
+        stepped = True
         if recorder is not None:
             recorder.step(step)
         if visualizer is not None:
@@ -270,8 +290,11 @@ def play(args: argparse.Namespace) -> list[float]:
     finally:
         if visualizer is not None:
             visualizer.close()
-    if args.save is not None:
-        print(f"Saved {pretty(args.save)}. Open it with: uv run rerun {pretty(args.save)}")
+        if auto_save and not stepped:  # e.g. the arm did not connect: an empty recording
+            save.unlink(missing_ok=True)
+            save = None
+    if save is not None:
+        print(f"Saved {pretty(save)}. Open it with: uv run rerun {pretty(save)}")
     if recorder is not None:
         from so101_rl.training import limits_to_dict
         from so101_rl.validation import hardware_files, sha256
@@ -289,6 +312,7 @@ def play(args: argparse.Namespace) -> list[float]:
             },
             settings={"control_hz": hz, "seconds_per_goal": seconds, "success_m": success_m},
             hardware=hardware_files() if real else None,
+            recording=save,
         )
         if path is not None:
             print(f"Recorded {pretty(path)}.")

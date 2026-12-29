@@ -2,7 +2,8 @@
 
 `so101-rl-play --real --goal ...` writes `validation/real_<date>.json`, and `--sim` with the same `--goal` flags
 writes `validation/sim_<date>.json`, so sim and real can be compared goal by goal. A real record makes the run
-`real-tested` (so101_rl.runs), and `so101-rl-runs` shows the latest one's success and error.
+`real-tested` (so101_rl.runs), and `so101-rl-runs` shows the latest one's success and error. The Rerun recording of the
+same steps is next to it, under the same name (`.rrd`).
 
     recorder = ValidationRecorder(robot, success_m=0.02)
     run_policy(robot, model, io, goals, hz, seconds, on_step=recorder.step, on_result=recorder.result_of(io))
@@ -40,6 +41,12 @@ def sha256(path: Path) -> str | None:
         for block in iter(lambda: f.read(1 << 20), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def _in_run(path: Path, run: Path) -> str:
+    """`path` relative to the run folder when it is inside it."""
+    path = Path(path)
+    return path.relative_to(run).as_posix() if path.is_relative_to(run) else str(path)
 
 
 def _file(path: Path) -> dict[str, str | None]:
@@ -125,6 +132,12 @@ class ValidationRecorder:
         """An on_result for `run_policy` that reads the tip from `io` (`ReachIO.ee`, FK of the measured joints)."""
         return lambda i, goal, distance: self.result(i, goal, distance, io.ee)
 
+    def path(self, run: Path, kind: str, suffix: str = ".json") -> Path:
+        """`<run>/validation/<kind>_<date><suffix>`: the record, or with ".rrd" the Rerun recording that goes with it."""
+        if kind not in KINDS:
+            raise ValueError(f"kind must be one of {list(KINDS)}, got {kind!r}")
+        return Path(run) / VALIDATION_DIR / f"{kind}_{self.started:%Y%m%d-%H%M%S}{suffix}"
+
     def summary(self) -> dict[str, Any]:
         n = len(self.goals)
         distances = [g["distance_m"] for g in self.goals]
@@ -152,14 +165,15 @@ class ValidationRecorder:
         safety: Mapping[str, Any],
         settings: Mapping[str, Any],
         hardware: Mapping[str, Any] | None = None,
+        recording: Path | None = None,
     ) -> Path | None:
         """Write `validation/<kind>_<date>.json` and refresh the run's status; None when no goal finished.
 
         planned: the goals asked for (fewer finished means it was stopped). safety: `{"path", "sha256", "limits"}` of
         the safety.json used. settings: the run's control_hz, seconds per goal, success_m, task workspace.
+        recording: the Rerun recording (.rrd) of these goals, if there is one.
         """
-        if kind not in KINDS:
-            raise ValueError(f"kind must be one of {list(KINDS)}, got {kind!r}")
+        path = self.path(run, kind)
         if not self.goals:
             return None
         from so101_rl.training import git_commits, versions
@@ -170,7 +184,7 @@ class ValidationRecorder:
             "kind": kind,
             "run": run.name,
             "date": self.started.isoformat(timespec="seconds"),
-            "model": model_file.relative_to(run).as_posix() if model_file.is_relative_to(run) else str(model_file),
+            "model": _in_run(model_file, run),
             "model_sha256": sha256(model_file),
             "planned_goals": planned,
             "interrupted": len(self.goals) < planned,
@@ -179,12 +193,11 @@ class ValidationRecorder:
             "settings": dict(settings),
             "safety": dict(safety),
             "hardware": dict(hardware) if hardware is not None else None,
+            "rerun": _in_run(recording, run) if recording is not None else None,
             "git": git_commits(),
             "versions": versions(),
         }
-        folder = run / VALIDATION_DIR
-        folder.mkdir(exist_ok=True)
-        path = folder / f"{kind}_{self.started:%Y%m%d-%H%M%S}.json"
+        path.parent.mkdir(exist_ok=True)
         write_json(path, record)
         refresh_status(run)
         return path

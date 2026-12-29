@@ -56,7 +56,7 @@ runs/<name>/
 ├── eval/evaluations.npz       every evaluation: rewards, lengths, successes
 ├── eval/benchmark_<which>.*   the held-out benchmark of the best or final model: per episode (.csv), summary (.json)
 ├── monitor/<rank>.monitor.csv every training episode: reward, length, is_success, final distance
-├── validation/               records of so101-rl-play --goal runs: sim_<date>.json, real_<date>.json (runs.md)
+├── validation/               so101-rl-play --goal runs: {sim,real}_<date>.json and their Rerun recordings, .rrd (runs.md)
 ├── train.log, sweep.yaml      runs of a sweep: the training output and the sweep file (runs.md)
 └── rerun.rrd                  the Rerun recording: curves and fixed-seed rollouts (`uv run rerun runs/<name>/rerun.rrd`)
 ```

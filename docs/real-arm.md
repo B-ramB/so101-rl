@@ -85,7 +85,8 @@ where the sim succeeds and one where it is weakest.
 
 Every `--real` run writes `validation/real_<date>.json` into the run folder, and `--sim` with the same `--goal` flags
 writes `validation/sim_<date>.json`. Each record holds, per goal, the tip, the distance, your ruler value, and the
-steps where SafeFollower changed a command. It also has the hashes of the calibration, `visualization.json` and
+steps where SafeFollower changed a command. Next to it is the Rerun recording of every step, under the same name
+(`uv run rerun runs/<name>/validation/real_<date>.rrd`). The record also has the hashes of the calibration, `visualization.json` and
 `safety.json` used. The run becomes `real-tested`, and `so101-rl-runs` shows its latest real success and error. See
 [runs.md](runs.md#validation-records).
 
