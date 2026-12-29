@@ -90,6 +90,31 @@ steps where SafeFollower changed a command. Next to it is the Rerun recording of
 `safety.json` used. The run becomes `real-tested`, and `so101-rl-runs` shows its latest real success and error. See
 [runs.md](runs.md#validation-records).
 
+## Does the sim follow like the arm?
+
+```bash
+uv run so101-rl-tracking runs/<name>                               # the newest recorded --real run
+uv run so101-rl-tracking runs/<name>/validation/real_<date>.json   # this one
+```
+
+This sends the commands from a recorded `--real` run to the simulated arm again, from the same start pose (the
+`replay`). The policy plays no part in the replay, so what differs is the arm itself. Three tables, in markdown:
+
+| Table | Shows |
+|---|---|
+| Joint error | measured - sent per joint, over the last 0.5 s of each goal: how far each servo sags under the load |
+| Tip height | `sent - goal`: how far above the goal the policy's commands put the tip. `real - sent`: how far the arm hangs below its commands. Together they are the arm's height above the goal |
+| Lag | how long each measured joint runs behind its command, in ms |
+
+- A large `real - sent` next to a small `replay - sent` means that the real servos are softer than the simulated ones.
+  When both are small, the arm is where the policy sent it, and the cause is in the policy's commands.
+- The simulated servos hardly sag: 0.2 mm at the tip on the six goals below. Stiffness ± 20 % changes that by 0.04 mm.
+  In the sim, a sag of 8 mm takes servos about 40 times softer (kp 24 instead of 998).
+- The lag on the real arm includes about one control step (33 ms) that is not the servos': the loop reads the real arm
+  right after sending a command, but the sim only after it has moved for that step.
+- A goal marked `*` ended while the command was still moving. It is not in the mean.
+- Like the distances, this comes from the measured joint angles. It does not show a calibration or joint offset error.
+
 ## Results
 
 Two 300k SAC runs with the same settings, played on the same six goals (`best` model, 4 s per goal). The sixth goal is a
